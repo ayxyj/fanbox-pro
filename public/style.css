@@ -206,13 +206,27 @@ kbd {
   display: flex; align-items: center; gap: 12px; padding: 10px 16px;
   border-bottom: 1px solid var(--border); background: var(--bg-2);
 }
-.nav-buttons { display: flex; gap: 4px; }
-.nav-buttons button {
+.nav-buttons { display: flex; flex: none; align-items: center; gap: 9px; }
+.nav-buttons #btn-sidebar {
   width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--border);
-  background: var(--bg-3); color: var(--text-dim); cursor: pointer; font-size: 15px;
+  background: var(--bg-3); color: var(--text-dim); cursor: pointer;
 }
-.nav-buttons button:hover { color: var(--text); border-color: var(--accent); }
-.nav-buttons button:disabled { opacity: 0.3; cursor: default; }
+.nav-buttons #btn-sidebar:hover { color: var(--text); border-color: var(--accent); }
+.directory-nav { display: flex; align-items: center; gap: 2px; border-inline-start: 1px solid var(--border); padding-inline-start: 7px; }
+.directory-nav-item { display: flex; }
+.directory-nav button {
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-dim); cursor: pointer;
+}
+.directory-nav button:enabled:is(:hover, :focus-visible) { background: var(--bg-3); color: var(--text); }
+.directory-nav button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.directory-nav button:disabled { opacity: .36; pointer-events: none; }
+.directory-nav-tip {
+  position: fixed; z-index: 65; pointer-events: none; white-space: nowrap;
+  padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-2); color: var(--text); box-shadow: var(--shadow);
+  font: 500 12px/1.35 var(--font-ui);
+}
 
 .breadcrumb { flex: 1 1 auto; min-width: 130px; display: flex; align-items: center; gap: 2px; overflow-x: auto; font-size: 13px; scrollbar-width: none; }
 .breadcrumb::-webkit-scrollbar { display: none; }
@@ -857,7 +871,7 @@ kbd {
 /* 侧栏不做整体拖拽区：#sidebar 自身是滚动容器（overflow-y:auto），而 Electron 的
    app-region:drag 区域收不到滚轮事件——整栏 drag 会让滚动时灵时卡（#6 的方案回退）。
    拖窗用品牌区和顶栏，足够顺手 */
-.desktop #topbar button, .desktop #topbar .breadcrumb, .desktop #topbar .seg, .desktop #topbar .toggle, .desktop #topbar input { -webkit-app-region: no-drag; }
+.desktop #topbar button, .desktop #topbar .directory-nav, .desktop #topbar .breadcrumb, .desktop #topbar .seg, .desktop #topbar .toggle, .desktop #topbar input { -webkit-app-region: no-drag; }
 
 /* 终端头：跟随/定位 文字按钮 */
 .term-actions #file-follow, .term-actions #term-locate { font-size: 11px; padding: 3px 8px; font-family: var(--font-ui); }

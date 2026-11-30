@@ -293,6 +293,7 @@ function render() {
   renderBreadcrumb();
   renderFiles();
   $('#btn-back').disabled = !state.history.length;
+  $('#btn-up').disabled = !state.parent || state.parent === state.cwd;
 }
 function renderBreadcrumb() {
   const bc = $('#breadcrumb');
@@ -868,6 +869,42 @@ function enableTooltips(scope) {
     el.dataset.tip = label;
     el.removeAttribute('title');
   });
+}
+function bindDirectoryNavigationTips() {
+  const group = $('.directory-nav');
+  const tip = document.createElement('div');
+  tip.className = 'directory-nav-tip';
+  tip.setAttribute('aria-hidden', 'true');
+  tip.hidden = true;
+  document.body.append(tip);
+  let hovered, focused;
+  const update = () => {
+    const anchor = hovered || focused;
+    tip.hidden = !anchor;
+    if (!anchor) return;
+    tip.textContent = anchor.getAttribute('aria-label');
+    const rect = anchor.getBoundingClientRect();
+    const { width, height } = tip.getBoundingClientRect();
+    const left = rect.left + (rect.width - width) / 2;
+    tip.style.left = Math.max(8, Math.min(left, window.innerWidth - width - 8)) + 'px';
+    tip.style.top = (rect.bottom + height + 12 <= window.innerHeight ? rect.bottom + 6 : rect.top - height - 6) + 'px';
+  };
+  const hide = () => { hovered = focused = null; update(); };
+  for (const button of group.querySelectorAll('button')) {
+    // The wrapper still receives hover when an arrow is disabled.
+    button.parentElement.addEventListener('pointerenter', event => {
+      if (event.pointerType !== 'touch') { hovered = button; update(); }
+    });
+    button.parentElement.addEventListener('pointerleave', () => { hovered = null; update(); });
+    button.addEventListener('focus', () => {
+      if (button.matches(':focus-visible')) { focused = button; update(); }
+    });
+    button.addEventListener('blur', () => { focused = null; update(); });
+  }
+  group.addEventListener('click', hide);
+  window.addEventListener('resize', update);
+  window.addEventListener('blur', hide);
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') hide(); });
 }
 // 侧边栏右缘拖拽改宽度（折叠态不可拖）
 function bindSidebarResizer() {
@@ -2042,6 +2079,7 @@ function bindEvents() {
   }).observe(tb);
   $('#btn-back').onclick = goBack;
   $('#btn-up').onclick = goUp;
+  bindDirectoryNavigationTips();
   $('#preview-close').onclick = closePreview;
   $('#preview-dock').onclick = () => term.setDock(term.dock === 'bottom' ? 'right' : 'bottom');
   $('#preview-max').onclick = () => togglePreviewMax();
