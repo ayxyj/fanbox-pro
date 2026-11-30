@@ -31,6 +31,36 @@ function screen(active){return titles.map((title,i)=>title+'\r\n'+options[i].map
   }
   assert.equal(asked.length,3);assert.equal(cards.length,3);
  }finally{watcher.close();}
+ // The production bridge reads the renderer. A one-off handoff failure must
+ // not lose a stable follow-up question when there are no more PTY updates.
+ for(const snapshot of ['unavailable','redrawing','previous question','same text after idle']){
+  const sent=[],keys=[];
+  service.client.sendMessage=async(_user,body)=>sent.push(body.template_card);
+  let visible=0,afterAnswer=false;
+  const bridge=new NativeInteraction({settle:15,keyDelay:5,ackTimeout:250,confirmDelay:25,
+   target:{validate:async()=>true,readQuestion:async()=>{
+    if(visible===1&&snapshot==='same text after idle')return {menu:null,idle:true};
+    if(afterAnswer){
+     afterAnswer=false;
+     if(snapshot==='unavailable')throw Error('temporary renderer failure');
+     if(snapshot==='redrawing')return {menu:null,idle:false};
+     return {menu:parseMenu(screen(0).split('\r\n')),idle:false};
+    }
+    return {menu:parseMenu(screen(visible===2?0:visible).split('\r\n')),idle:false};
+   },input:key=>{keys.push(key);visible=1;}},
+   ask:(q,signal)=>service.askCLIQuestion(route,q,signal,Date.now()+10000),
+   notify:text=>{if(text.includes('选择已生效')){if(snapshot==='same text after idle')visible=2;else afterAnswer=true;}}
+  });
+  try{
+   await bridge.refresh();await until(()=>sent.length===1);
+   await service.answerQuestionText('u',route,'1');
+   await until(()=>sent.length===2);
+   assert.match(sent[1].main_title.desc,snapshot==='same text after idle'?/Question ONE/:/Question TWO/);
+   assert.notEqual(sent[0].task_id,sent[1].task_id);
+   assert.deepEqual(keys,['\r'],'A follow-up refresh must never re-submit the first answer');
+   assert.equal(service.questions.size,1);
+  }finally{bridge.close();}
+ }
  // Cancelled/stale messages queued behind a slow send must never escape.
  let release;const sent=[],blocked=new Promise(r=>release=r),first=new AbortController(),stale=new AbortController(),last=new AbortController();
  service.say=async(r,t)=>{sent.push(t);if(sent.length===1)await blocked;};service.client.sendMessage=async(u,b)=>sent.push(b.template_card.main_title.desc);

@@ -5,6 +5,7 @@ const customOption = label => /^(?:Type something|Other|Custom answer|Chat about
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const { isTerminalReply: reply } = require('./terminal-protocol');
 const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
+const QUESTION_HANDOFF_TIMEOUT = 3500;
 // Relative ages repaint continuously; title and non-clock metadata identify a
 // visible resume entry. Ambiguous entries are rejected before sending keys.
 const sessionKey = option => hash({label:option.label,description:(option.description||'').replace(/\b(?:\d+\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+ago|just now|yesterday|today)\b/ig,'').replace(/\s+/g,' ').trim()});
@@ -17,7 +18,7 @@ const menuKey = menu => menu && hash({kind:menu.kind,question:menu.question,opti
 function parseMenu(lines){return require('../public/terminal-question').parseMenu(lines,hash);}
 class NativeInteraction {
  constructor({target,ask,name='claude',notify=()=>{},onMenu=()=>{},onDismiss=()=>{},onIdle=()=>{},settle=400,keyDelay=100,ackTimeout=3000,confirmDelay=200}){
-  Object.assign(this,{target,ask,name,notify,onMenu,onDismiss,onIdle,settle,keyDelay,ackTimeout,confirmDelay});this.revision=0;this.closed=false;this.lastFingerprint=null;
+  Object.assign(this,{target,ask,name,notify,onMenu,onDismiss,onIdle,settle,keyDelay,ackTimeout,confirmDelay});this.revision=0;this.closed=false;this.lastFingerprint=null;this.followUpUntil=0;
   // The renderer is the authoritative question reader. Do not maintain a second
   // headless buffer: xterm 5.5 reflow can corrupt it on resolution changes.
   if(!target.readQuestion){const size=target.size?.()||{};this.screen=new Terminal({cols:size.cols||80,rows:size.rows||24,scrollback:0,allowProposedApi:true});}
@@ -25,7 +26,7 @@ class NativeInteraction {
  lines(){if(!this.screen)return [];const b=this.screen.buffer.active;return Array.from({length:this.screen.rows},(_,i)=>b.getLine(b.baseY+i)?.translateToString(true)||'');}
  output(text){if(this.closed)return;if(!this.maxTimer)this.maxTimer=setTimeout(()=>{this.maxTimer=null;this.refresh();},1000);clearTimeout(this.timer);const settled=()=>{if(this.closed)return;clearTimeout(this.timer);this.timer=setTimeout(()=>this.refresh(),this.settle);};if(this.screen)this.screen.write(text,settled);else settled();}
  resize(cols,rows){if(this.closed)return;if(this.current?.menu.kind!=='resume'||this.current.processing)this.invalidate();this.lastFingerprint=null;this.revision++;this.screen?.resize(cols,rows);clearTimeout(this.timer);this.timer=setTimeout(()=>this.refresh(),this.settle);}
- input(text){if(reply(text||''))return;const menu=this.menu();if(text==='\r'&&menu&&customOption(menu.options[menu.selected]?.label||''))this.customContext=menu.question;this.revision++;this.invalidate();this.submittedKey=null;this.lastFingerprint=null;clearTimeout(this.timer);}
+ input(text){if(reply(text||''))return;const menu=this.menu();if(text==='\r'&&menu&&customOption(menu.options[menu.selected]?.label||''))this.customContext=menu.question;this.revision++;this.invalidate();this.submittedKey=null;this.lastFingerprint=null;this.followUpUntil=0;clearTimeout(this.timer);}
  invalidate(){if(this.current){const entry=this.current;this.current=null;this.lastFingerprint=null;entry.controller.abort();}}
  retry(){if(this.closed||this.current?.processing)return false;this.invalidate();this.submittedKey=null;this.lastFingerprint=null;if(this.target.readQuestion)return (async()=>{if(this.refreshing)await this.refreshing;await this.refresh();return !this.readError&&!!this.current;})();this.refresh();return !!this.current;}
  menu(){if(this.target.readQuestion)return this.observedMenu||null;const lines=this.lines();let menu=parseMenu(lines);
@@ -38,12 +39,19 @@ class NativeInteraction {
   const menu=require('./terminal-question').cleanQuestion(data?.menu);
   this.observedMenu=menu?{...menu,fingerprint:hash(menu)}:null;this.observedIdle=data?.idle===true;this.readError=false;
  }
+ scheduleQuestionRefresh(){
+  const followUp = !this.current && Date.now() < this.followUpUntil;
+  if (this.closed || (!this.refreshAgain && !followUp)) return;
+  this.refreshAgain = false;
+  clearTimeout(this.timer);
+  this.timer = setTimeout(() => this.refresh(), this.settle);
+ }
  refresh(){
-  if(!this.target.readQuestion)return this.refreshCurrent();
   if(this.closed||this.current?.processing)return;
+  if(!this.target.readQuestion){this.refreshCurrent();this.scheduleQuestionRefresh();return;}
   if(this.refreshing){this.refreshAgain=true;return this.refreshing;}
   const revision=this.revision;
-  this.refreshing=this.readQuestion().then(()=>{if(this.closed)return;if(revision===this.revision)this.refreshCurrent();else this.refreshAgain=true;}).catch(()=>{if(!this.closed){this.readError=true;this.invalidate();this.lastFingerprint=null;}}).finally(()=>{this.refreshing=null;if(this.refreshAgain&&!this.closed){this.refreshAgain=false;clearTimeout(this.timer);this.timer=setTimeout(()=>this.refresh(),this.settle);}});
+  this.refreshing=this.readQuestion().then(()=>{if(this.closed)return;if(revision===this.revision)this.refreshCurrent();else this.refreshAgain=true;}).catch(()=>{if(!this.closed){this.readError=true;this.invalidate();this.lastFingerprint=null;}}).finally(()=>{this.refreshing=null;this.scheduleQuestionRefresh();});
   return this.refreshing;
  }
  refreshCurrent(){
@@ -54,7 +62,14 @@ class NativeInteraction {
   // screen before sending keys while this grace period is active.
   if(!menu&&this.current){this.missingSince ||= Date.now();const grace=this.current.menu.kind==='resume'?1500:100,remaining=Math.max(grace,this.settle)-(Date.now()-this.missingSince);if(remaining>0){clearTimeout(this.timer);this.timer=setTimeout(()=>this.refresh(),remaining);return;}}
   this.missingSince=null;
-  if(!menu){this.submittedKey=null;const idle=this.target.readQuestion?this.observedIdle:require('../public/terminal-question').terminalIdle(lines,this.screen.buffer.active.cursorY);if(idle)this.customContext=null;this.onDismiss();this.invalidate();this.lastFingerprint=null;if(idle)this.onIdle();return;}
+  if(!menu){
+   const idle=this.target.readQuestion?this.observedIdle:require('../public/terminal-question').terminalIdle(lines,this.screen.buffer.active.cursorY);
+   // A single blank or idle-looking frame can precede a repaint of the old
+   // menu. The submission check releases its key on confirmed idle.
+   if(Date.now()>=this.followUpUntil)this.submittedKey=null;
+   if(idle)this.customContext=null;
+   this.onDismiss();this.invalidate();this.lastFingerprint=null;if(idle)this.onIdle();return;
+  }
   this.onMenu(menu);
   // Repainting or moving the visible rows does not introduce the next question.
   // Keep one live card; apply() still validates the latest screen before typing.
@@ -62,6 +77,7 @@ class NativeInteraction {
   if(menuKey(menu)===this.submittedKey)return;
   this.submittedKey=null;
   if(this.current||menu.fingerprint===this.lastFingerprint)return;
+  this.followUpUntil=0;
   this.lastFingerprint=menu.fingerprint;const controller=new AbortController(),entry={controller,menu};this.current=entry;
   const options=(menu.kind==='input'?[]:menu.options).map(o=>({label:o.label,description:o.description}));
   if(menu.kind==='resume')options.push({label:'〔终端下一屏〕'},{label:'〔终端上一屏〕'});
@@ -76,6 +92,7 @@ class NativeInteraction {
   if(entry.menu.kind==='resume')return this.applyResume(entry,answer);
   entry.processing=true;
   const revision=this.revision,menu=entry.menu,key=menuKey(menu),steps=[];
+  let submitted=false,confirmedIdle=false;
   const live=()=>!this.closed&&!entry.controller.signal.aborted&&this.current===entry&&revision===this.revision;
   const flush=()=>this.target.readQuestion?this.readQuestion():new Promise(resolve=>this.screen.write('',resolve));
   const waitFor=async test=>{const end=Date.now()+this.ackTimeout;do{if(!live())return false;await flush();if(test(this.menu()))return true;await delay(this.keyDelay);}while(Date.now()<end);return false;};
@@ -105,18 +122,37 @@ class NativeInteraction {
     if(step.key==='\r' && this.target.validate && !await this.target.validate())throw Error('Terminal changed');
     if(step.key==='\r' && step.selected!==undefined){await flush();const actual=this.menu();if(menuKey(actual)!==key||actual.selected!==step.selected)throw Error('Menu changed before confirmation');if(step.desired&&actual.options.some((o,i)=>!!o.checked!==step.desired.has(i)))throw Error('Selection changed before confirmation');}
     if(!live())return;
-    this.target.input(step.key);await delay(this.keyDelay);
+    this.target.input(step.key);
+    if(step.key==='\r'||step.key==='\x1b')submitted=true;
+    await delay(this.keyDelay);
     if(step.selected!==undefined && step.key!=='\r' && !await waitFor(m=>menuKey(m)===key&&m.selected===step.selected))throw Error('Navigation not acknowledged');
     if(step.checked!==undefined && !await waitFor(m=>menuKey(m)===key&&!!m.options[step.checked].checked===step.value))throw Error('Toggle not acknowledged');
    }
    // A clear-screen repaint is not an acknowledgement: the original menu may
    // return on the following chunk. Require a sustained transition first.
-   let differentSince=0;
-   const changed=await waitFor(m=>{if(menuKey(m)===key){differentSince=0;return false;}differentSince ||= Date.now();return Date.now()-differentSince>=this.confirmDelay;});
+   let differentSince=0,idleSince=0;
+   const changed=await waitFor(next=>{
+    const now=Date.now();
+    const idle=!next&&(this.target.readQuestion?this.observedIdle:require('../public/terminal-question').terminalIdle(this.lines(),this.screen.buffer.active.cursorY));
+    idleSince=idle?(idleSince||now):0;
+    confirmedIdle=!!idleSince&&now-idleSince>=this.confirmDelay;
+    if(menuKey(next)===key){differentSince=0;return false;}
+    differentSince ||= now;
+    return now-differentSince>=this.confirmDelay;
+   });
    if(!live())return;
    this.notify(changed?(navigation?'终端列表已更新，请查看新选项。':answer.cancel?'终端已离开原问题，取消已生效。':'已确认终端离开原问题，选择已生效。'):'已发送按键，但终端仍停留在原问题，尚未确认生效。请发送 /retry 重试，或在本机处理。');
   }catch{if(live())this.notify('终端尚未确认选择生效，已停止继续输入。请发送 /retry 重试，或在本机处理。');}
-  finally{if(this.current===entry){this.submittedKey=key;this.invalidate();this.lastFingerprint=menu.fingerprint;this.refresh();}}
+  finally{
+   if(this.current===entry){
+    this.submittedKey=confirmedIdle?null:key;
+    this.invalidate();this.lastFingerprint=confirmedIdle?null:menu.fingerprint;
+    // The next screen may be stable already. Keep looking briefly even if
+    // the first renderer read fails, is blank, or still shows the old menu.
+    if(submitted)this.followUpUntil=Date.now()+QUESTION_HANDOFF_TIMEOUT;
+    this.refresh();
+   }
+  }
  }
  async applyResume(entry,answer){
   entry.processing=true;
