@@ -190,7 +190,6 @@ const state = {
   previewW: Number(localStorage.getItem('fb_preview_w')) || 480,
   previewH: Number(localStorage.getItem('fb_preview_h')) || 340,
   sidebarCollapsed: true, // Temporary drawer starts closed; keep the old preference for rollback.
-  sidebarW: Math.min(420, Math.max(190, Number(localStorage.getItem('fb_sidebar_w')) || 248)),
   muted: localStorage.getItem('fb_muted') === '1', // WOW4 提示音静音开关
 };
 
@@ -808,11 +807,6 @@ function lightbox(path, nativeImg, mtime) {
   ov.onwheel = (ev) => { ev.preventDefault(); scale = Math.min(8, Math.max(0.2, scale - ev.deltaY * 0.002)); img.style.transform = `scale(${scale})`; };
   document.body.appendChild(ov);
 }
-// The sidebar is an overlay drawer; opening or resizing it never changes the workspace.
-function applyLayout() {
-  $('#app').style.gridTemplateColumns = '1fr';
-  document.documentElement.style.setProperty('--sidebar-w', state.sidebarW + 'px'); // 供拖拽条 fixed 定位
-}
 // WOW3：把选中的文字做成一个残影「甩」进终端，落地时终端闪一下——交互本身就是惊喜
 function flingToTerminal(text, fromRect) {
   const panel = $('#terminal-panel');
@@ -911,7 +905,13 @@ function bindSidebarResizer() {
   const handle = $('#sidebar-resizer');
   if (!handle) return;
   let dragging = false, raf = null, target = null;
-  const apply = () => { raf = null; if (target == null) return; state.sidebarW = target; target = null; applyLayout(); };
+  const app = $('#app');
+  const apply = () => {
+    raf = null;
+    if (target == null) return;
+    if (!state.sidebarCollapsed) app.style.setProperty('--drawer-width-override', target + 'px');
+    target = null;
+  };
   handle.addEventListener('mousedown', (e) => {
     if (state.sidebarCollapsed) return;
     dragging = true; e.preventDefault();
@@ -920,7 +920,7 @@ function bindSidebarResizer() {
   });
   window.addEventListener('mousemove', (e) => {
     if (!dragging) return;
-    target = Math.round(Math.min(420, Math.max(190, e.clientX)));
+    target = Math.round(Math.max(190, e.clientX));
     if (!raf) raf = requestAnimationFrame(apply);
   });
   window.addEventListener('mouseup', () => {
@@ -929,7 +929,6 @@ function bindSidebarResizer() {
     document.body.style.userSelect = ''; document.body.style.cursor = '';
     if (raf) { cancelAnimationFrame(raf); raf = null; }
     apply();
-    localStorage.setItem('fb_sidebar_w', state.sidebarW);
   });
 }
 // 预览尺寸随 dock 翻转：终端在右→预览在下方用高度，否则用宽度
@@ -999,7 +998,9 @@ function toggleSidebar(force) {
   const collapsed = force === undefined ? !state.sidebarCollapsed : force;
   if (!collapsed && state.sidebarCollapsed) sidebarReturnFocus=document.activeElement;
   state.sidebarCollapsed=collapsed;
-  $('#app').classList.toggle('sidebar-collapsed', collapsed);
+  const app = $('#app');
+  app.classList.toggle('sidebar-collapsed', collapsed);
+  if (collapsed) app.style.removeProperty('--drawer-width-override');
   $('#sidebar-backdrop').hidden=collapsed;
   $('#main').inert=!collapsed;
   const button=$('#btn-sidebar'),label=window.t?.(collapsed?'展开侧栏':'收起侧栏')||(collapsed?'展开侧栏':'收起侧栏');
@@ -1009,7 +1010,6 @@ function toggleSidebar(force) {
   else if ($('#sidebar').contains(document.activeElement)||document.activeElement===$('#sidebar-backdrop')) {
     (sidebarReturnFocus?.isConnected?sidebarReturnFocus:button).focus({preventScroll:true});
   }
-  applyLayout();
 }
 
 // ---------- 图片基础编辑（canvas：标注/打码/转格式/缩放/压缩，原生保存）----------
@@ -2403,7 +2403,7 @@ const term = {
   applyFileWidth(width,persist=false) {
     const value=Math.round(Number(width));
     this.fileWidth=Number.isFinite(value)?Math.max(200,value):360;
-    $('#main-body').style.setProperty('--file-pane-width',this.fileWidth+'px');
+    $('#app').style.setProperty('--file-pane-width',this.fileWidth+'px');
     if(persist)localStorage.setItem('fb_file_w',String(this.fileWidth));
   },
   applyDock() {
@@ -2414,17 +2414,21 @@ const term = {
     const termOpen = !$('#terminal-panel').classList.contains('hidden');
     mb.classList.toggle('fm-squeezed', termOpen && localStorage.getItem('fb_term_squeeze') === '1');
     const panel = $('#terminal-panel');
+    if (!Number.isFinite(this.fileWidth) || this.fileWidth < 200) {
+      const saved = Number(localStorage.getItem('fb_file_w'));
+      if (Number.isFinite(saved) && saved >= 200) this.applyFileWidth(saved);
+    }
     if (this.dock === 'bottom') { panel.style.height = (Number(localStorage.getItem('fb_term_h')) || 280) + 'px'; panel.style.width = ''; }
     else {
       panel.style.width='';panel.style.height='';
       if(!Number.isFinite(this.fileWidth)||this.fileWidth<200){
-        const saved=Number(localStorage.getItem('fb_file_w')),legacy=Number(localStorage.getItem('fb_term_w'));
+        const legacy=Number(localStorage.getItem('fb_term_w'));
         const divider=parseFloat(getComputedStyle(mb).getPropertyValue('--terminal-divider'))||6;
         const inferred=legacy>0?mb.clientWidth-divider-legacy:0;
         // Migrate a usable old split once; an oversized legacy terminal must not hide files.
         const migrated=inferred>=200&&inferred<=640?inferred:360;
-        this.applyFileWidth(saved>=200&&Number.isFinite(saved)?saved:migrated,true);
-      }else this.applyFileWidth(this.fileWidth);
+        this.applyFileWidth(migrated,true);
+      }
     }
     applyPreviewSize(); // 预览随 dock 翻转轴向
     this.fitActive();

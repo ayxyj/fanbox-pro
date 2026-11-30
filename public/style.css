@@ -89,14 +89,24 @@ body {
 [data-theme="editorial"] .list .row .icon { position: relative; }
 
 /* A temporary sidebar overlays the workspace without resizing terminal cells. */
-#app { display: grid; grid-template-columns: 1fr; height: 100vh; }
-/* 折叠：侧栏退出栅格 + 单列让主区铺满（JS applyLayout 也会内联同值，双保险） */
-#app.sidebar-collapsed { grid-template-columns: 1fr; }
+#app {
+  --terminal-divider: 6px;
+  --file-pane-width: 360px;
+  --file-pane-min: min(200px, 40%);
+  --file-pane-max: max(var(--file-pane-min), calc(100% - var(--terminal-divider) - 140px));
+  --drawer-default-width: var(--file-pane-width);
+  --drawer-width: min(var(--drawer-width-override, var(--drawer-default-width)), calc(100vw - 48px));
+  display: grid; grid-template-columns: 1fr; height: 100vh;
+}
+/* In a visible right split the drawer covers exactly the directory pane, including at narrow widths. */
+#app:has(#main-body.dock-right:not(.preview-max, .term-max, .fm-squeezed) > #terminal-panel:not(.hidden)) {
+  --drawer-default-width: clamp(var(--file-pane-min), var(--file-pane-width), var(--file-pane-max));
+}
 #app.sidebar-collapsed > #sidebar { display: none; }
 
 /* ---------- 侧边栏 ---------- */
 #sidebar {
-  position:fixed; top:var(--sidebar-top,0px); bottom:0; left:0; width:min(var(--sidebar-w,248px),calc(100vw - 48px)); box-sizing:border-box; z-index:58; box-shadow:10px 0 28px #0004;
+  position:fixed; top:var(--sidebar-top,0px); bottom:0; left:0; width:var(--drawer-width); box-sizing:border-box; z-index:58; box-shadow:10px 0 28px #0004;
   background: var(--panel);
   border-right: 1px solid var(--border);
   display: flex;
@@ -104,8 +114,8 @@ body {
   padding: 16px 12px;
   overflow-y: auto;
 }
-/* 侧栏右缘拖拽条：fixed 定位贴在 sidebar 右边界（用 --sidebar-w 变量定位），不随侧栏滚动跑掉 */
-#sidebar-resizer { position: fixed; top:var(--sidebar-top,0px); bottom: 0; left:min(calc(var(--sidebar-w,248px) - 3px),calc(100vw - 51px)); width: 6px; cursor: col-resize; z-index: 50; }
+/* Fixed handle stays aligned with the drawer independently of its scroll position. */
+#sidebar-resizer { position: fixed; top:var(--sidebar-top,0px); bottom: 0; left:calc(var(--drawer-width) - 3px); width: 6px; cursor: col-resize; z-index: 1; }
 #sidebar-resizer::after { content: ''; position: absolute; inset: 0 2px; border-radius: 1px; background: var(--accent); opacity: 0; transition: opacity 0.15s ease 0.08s; }
 #sidebar-resizer:hover::after, #sidebar-resizer.dragging::after { opacity: 0.55; }
 #app.sidebar-collapsed #sidebar-resizer { display: none; }
@@ -771,7 +781,7 @@ kbd {
 .ctx-sep { height: 1px; background: var(--border); margin: 5px 4px; }
 
 /* ---------- 内嵌终端面板 ---------- */
-#main-body { --terminal-divider:6px; flex: 1; display: flex; min-height: 0; min-width: 0; overflow: hidden; }
+#main-body { flex: 1; display: flex; min-height: 0; min-width: 0; overflow: hidden; }
 #main-body.dock-bottom { flex-direction: column; }
 #main-body.dock-right { flex-direction: row; }
 /* 文件管理 = 文件区 + 预览（子集）；方向与终端 dock 垂直，二者互不抢空间 */
@@ -780,9 +790,9 @@ kbd {
 /* Resolution changes are absorbed by the right terminal, not the directory pane.
    Keep the preferred file width in CSS while temporarily bounding tiny viewports. */
 #main-body.dock-right:not(.preview-max):has(> #terminal-panel:not(.hidden)) > #filemgmt {
-  flex:0 0 var(--file-pane-width,360px);
-  min-width:min(200px,40%);
-  max-width:max(min(200px,40%),calc(100% - var(--terminal-divider) - 140px));
+  flex:0 0 var(--file-pane-width);
+  min-width:var(--file-pane-min);
+  max-width:var(--file-pane-max);
 }
 #main-body.dock-right > #terminal-panel { flex:1 1 0; }
 
