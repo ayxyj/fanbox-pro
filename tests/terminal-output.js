@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { createTerminalOutput } = require('../public/terminal-output');
+const { createTerminalOutput, createSshTerminalOutput } = require('../public/terminal-output');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 (async () => {
   let parsed = [], callbacks = [], acknowledgements = [];
@@ -23,5 +23,25 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   renderer.receive('in flight'); renderer.receive('dispose'); const cancelledFlush=renderer.flush();
   renderer.dispose();assert.equal(await cancelledFlush,false);callbacks.shift()(); await delay(10);
   assert.equal(parsed.length,4);
-  console.log('PASS terminal batching, ordering, serialized parsing, completion callbacks and disposal');
+  const writes = [], pending = [], receipts = [];
+  const ssh = createSshTerminalOutput((data, done) => { writes.push(data); pending.push(done); },
+    (count, generation) => receipts.push({count, generation}));
+  const bulk = 'a'.repeat(8191) + '🙂' + '向';
+  ssh.receive(bulk, 3);
+  ssh.receive('\x1b[1A', 4);
+  assert.deepEqual(writes, ['a'.repeat(8191), '🙂向', '\x1b[1A'], 'SSH submits to the parser in bounded chunks without splitting Unicode');
+  const complete = ssh.flush();
+  pending.shift()();
+  pending.shift()();
+  pending.shift()();
+  assert.deepEqual(receipts, [], 'A parsing pass defers its combined receipts');
+  assert.equal(await complete, true);
+  assert.deepEqual(receipts, [{count: bulk.length, generation: 3}, {count: 4, generation: 4}]);
+  ssh.receive('queued', 4);
+  const disposed = ssh.flush();
+  ssh.dispose();
+  pending.shift()();
+  assert.equal(await disposed, false);
+  assert.equal(receipts.length, 2, 'Disposed tabs send no stale acknowledgements');
+  console.log('PASS local output scheduling and SSH direct writes, Unicode, batched acknowledgements, flush and disposal');
 })().catch(error => {console.error(error); process.exitCode=1;});

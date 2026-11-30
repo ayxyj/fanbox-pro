@@ -10,7 +10,7 @@ const { StringDecoder } = require('string_decoder');
 const { SSHZmodem } = require('./ssh-zmodem');
 const { noteInput } = require('./shell-context');
 const { isTerminalReply } = require('./terminal-protocol');
-const { createProbeOutputFilter, detectEnvironment, promptKind } = require('./ssh-environment');
+const { createProbeOutputFilter, detectEnvironment } = require('./ssh-environment');
 const OUTPUT_HIGH_WATER = 256 * 1024;
 const OUTPUT_LOW_WATER = 128 * 1024;
 const call = (object, method, ...args) => new Promise((resolve, reject) => {
@@ -169,16 +169,6 @@ class SSHService {
           }
         }
         this.emit('pty:data', { id, data: text, generation: s.outputGeneration });
-        clearTimeout(s.environmentTimer);
-        if (!s.environmentDetection && !s.environmentAutoFailed && (s.environment.os === 'unknown' && !s.interactiveTargetUnknown || s.interactiveTargetUnknown && s.autoDetectAfterLogin)) {
-          s.environmentTimer = setTimeout(() => {
-            if (s.closed || s.inputLine?.trim() || !promptKind(s.output)) return;
-            this.detectEnvironment(id, s.abort.signal).catch(() => {
-              s.environmentAutoFailed = true;
-              if (!s.closed) this.emit('remote:status', { id, status: s.status, environment: { ...s.environment, interactiveTargetUnknown: true }, error: '自动识别系统失败，请在 AI 面板确认当前系统' });
-            });
-          }, 700);
-        }
       };
       const stdout = text => s.environmentProbe ? s.environmentProbe.receive(text) : publish(text);
       const data = chunk => stdout(decoder.write(chunk));
@@ -225,7 +215,7 @@ class SSHService {
   disconnect(id) {
     const s = this.sessions.get(id); if (!s || s.closed) return;
     s.closed = true;
-    clearTimeout(s.environmentTimer); s.abort.abort(); s.zmodem?.close();
+    s.abort.abort(); s.zmodem?.close();
     for (const t of this.transfers.values()) if (t.sessionId === id) t.abort.abort();
     clearTimeout(s.probeCleanupTimer);
     this.sessions.delete(id);
@@ -315,7 +305,7 @@ class SSHService {
     if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) throw Error('文本超过 2 MB');
     const sftp = await this.sftp(id), stat = await call(sftp, 'stat', filename);
     if (stat.mtime !== expected.mtime || stat.size !== expected.size || expected.hash && (await this.read(id, filename)).hash !== expected.hash) throw Error('远端文件已变化，请重新打开后再保存');
-    if (!overwriteAuthorized && !await this.confirm('覆盖远程文件', `${this.get(id).profile.host}\n${filename}`)) throw Error('已取消保存');
+    if (!await this.confirm('覆盖远程文件', `${this.get(id).profile.host}\n${filename}`)) throw Error('已取消保存');
     // Write a sibling first: a dropped connection must not truncate the original file.
     const { Readable } = require('stream'), temp = filename + '.fanbox-' + crypto.randomUUID();
     try {

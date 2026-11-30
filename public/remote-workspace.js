@@ -380,7 +380,7 @@
       ${check('remember', '记住凭据（使用系统加密保存）', p.remember)}${p.hasCredentials ? check('clearCredentials', '清除已有凭据，下次在终端输入', false) : '<input type="checkbox" name="clearCredentials" hidden>'}
       </section><section data-category-page="network" class="remote-form full" hidden>
       ${check('detectEnvironment', '检测服务器系统（普通 SSH 可开启，堡垒机请关闭；关闭时 AI 不自动执行未知系统的命令）', p.detectEnvironment === true)}
-      ${select('terminalType', '终端类型', [['xterm','xterm（兼容堡垒机）'],['xterm-256color','xterm-256color'],['vt100','VT100']], p.terminalType || 'xterm', true)}
+      ${select('terminalType', '终端类型', [['xterm','xterm（兼容堡垒机）'],['xterm-256color','xterm-256color'],['vt100','VT100']], p.terminalType || (p.id ? 'xterm' : 'xterm-256color'), true)}
       ${select('jumpId', '跳板机', [['', '直接连接'], ...data.profiles.filter(x => x.id !== p.id).map(x => [x.id, x.name])], p.jumpId || '', true)}
       ${select('proxyType', '代理（跳板连接的代理请在跳板会话设置）', [['', '不使用'], ['socks5', 'SOCKS5'], ['http', 'HTTP CONNECT']], p.proxy?.type || '', true)}
       <div data-proxy-fields class="remote-form full">${field('proxyHost', '代理主机', p.proxy?.host)}${field('proxyPort', '代理端口', p.proxy?.port || 1080, 'number')}${field('proxyUser', '代理用户名（可选）', p.proxy?.username)}${field('proxyPassword', '代理密码（可选）', '', 'password')}</div>

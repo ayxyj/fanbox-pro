@@ -60,7 +60,7 @@ class RemoteStore {
     for (const key of ['password', 'passphrase', 'proxyPassword']) if (input[key]) secrets[key] = String(input[key]);
     const p = { id, name: String(input.name || input.host), group: String(input.group || ''), host: String(input.host).trim(), port,
       detectEnvironment: input.detectEnvironment === undefined ? old?.detectEnvironment === true : input.detectEnvironment === true,
-      shortcuts: old?.shortcuts || [], shortcutGroups: old?.shortcutGroups || [], terminalType: input.terminalType || old?.terminalType || 'xterm',
+      shortcuts: old?.shortcuts || [], shortcutGroups: old?.shortcutGroups || [], terminalType: input.terminalType || old?.terminalType || (old ? 'xterm' : 'xterm-256color'),
       username: String(input.username).trim(), auth: input.auth === 'key' ? 'key' : 'password', keyPath: String(input.keyPath || ''),
       jumpId: input.jumpId || '', proxy: input.proxy || null, policy: input.policy ? { mode: input.policy.mode, interactive: !!input.policy.interactive } : null, remember: !!input.remember };
     if (!['xterm','xterm-256color','vt100'].includes(p.terminalType)) throw Error('无效终端类型');

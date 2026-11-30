@@ -2493,7 +2493,7 @@ const term = {
       if (s.connecting && !s.authenticating) return;
       s.lastInput = Date.now();
       // 回车多半提交了条命令（cd 这类被回显过滤、不走 busy 周期），稍后把标题对齐真实目录
-      if (d.indexOf('\r') !== -1) { clearTimeout(s._cwdT); s._cwdT = setTimeout(() => this.refreshCwd(s, true), 800); }
+      if (!s.sshProfile && d.indexOf('\r') !== -1) { clearTimeout(s._cwdT); s._cwdT = setTimeout(() => this.refreshCwd(s, true), 800); }
     }
     const panel = $('#terminal-panel');
     if (panel.classList.contains('term-awaiting')) panel.classList.remove('term-awaiting');
@@ -2638,9 +2638,10 @@ const term = {
     }
     if (fit) try { fit.fit(); } catch { /* */ }
     const sess = { id, xterm, fit, host, sshProfile: options.sshProfile, connecting: !!options.sshProfile, shell: options.shell || (window.fanboxEnv?.platform === 'win32' ? 'powershell' : undefined), repoDir: options.sshProfile ? undefined : options.repoDir, dead: false, status: 'idle', unread: false, startDir, title: baseOf(startDir || '') || 'shell' };
-    sess.output = createTerminalOutput((data, done) => xterm.write(data, done), (count, generation) => {
-      if (generation !== undefined) window.fanboxPty.outputParsed(id, count, generation);
-    });
+    const writeOutput = (data, done) => xterm.write(data, done);
+    sess.output = sess.sshProfile
+      ? createSshTerminalOutput(writeOutput, (count, generation) => window.fanboxPty.outputParsed(id, count, generation))
+      : createTerminalOutput(writeOutput);
     this.sessions.push(sess);
     this.activate(id);
     updateWatches(); // 新终端的项目目录也纳入监听
@@ -3778,7 +3779,15 @@ if (window.fanboxPty) {
   });
   window.fanboxPty.onData(({ id, data, generation }) => {
     const s = term.sessions.find(x => x.id === id);
-    if (s) { s.output.receive(data, generation); term.markBusy(s); }
+    if (!s) return;
+    s.output.receive(data, generation);
+    if (!s.sshProfile) { term.markBusy(s); return; }
+    // A burst of SSH packets updates the tab status once per frame.
+    if (s.activityFrame) return;
+    s.activityFrame = requestAnimationFrame(() => {
+      s.activityFrame = 0;
+      if (!s.dead && s.host.isConnected) term.markBusy(s);
+    });
   });
   window.fanboxPty.onExit(({ id }) => {
     const s = term.sessions.find((x) => x.id === id);

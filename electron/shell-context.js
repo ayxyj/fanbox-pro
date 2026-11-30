@@ -5,7 +5,7 @@ function noteInput(state, input) {
   if (isTerminalReply(input)) return;
   for (const char of String(input).replace(/\x1b\[[0-9;?]*[A-Za-z~]/g, '')) {
     if (char === '\r' || char === '\n') {
-      if (/(?:^|[;&|])\s*(?:[^\s]*[\\/])?(?:ssh(?:\.exe)?|gof|wcsssh)(?:\s|$)/i.test(state.inputLine || '')) { state.autoDetectAfterLogin = true; state.environmentAutoFailed = false; }
+      if (/(?:^|[;&|])\s*(?:[^\s]*[\\/])?(?:ssh(?:\.exe)?|gof|wcsssh)(?:\s|$)/i.test(state.inputLine || '')) { state.autoDetectAfterLogin = true; }
       else if (/(?:^|[;&|])\s*(?:wsl(?:\.exe)?|enter-pssession|docker\s+exec|kubectl\s+exec)(?:\s|$)/i.test(state.inputLine || '')) state.autoDetectAfterLogin = false;
       if (/(?:^|[;&|])\s*(?:&\s*)?(?:[^\s]*[\\/])?(?:ssh(?:\.exe)?|gof|wcsssh|wsl(?:\.exe)?|enter-pssession|docker\s+exec|kubectl\s+exec)(?:\s|$)/i.test(state.inputLine || '')) state.interactiveTargetUnknown = true;
       state.inputLine = '';

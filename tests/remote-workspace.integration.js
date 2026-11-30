@@ -26,7 +26,9 @@ const server = new Server({ hostKeys: [key] }, client => {
     client.on('tcpip', (accept, reject, info) => { const socket = net.connect(info.destPort, info.destIP, () => { const channel = accept(); socket.pipe(channel).pipe(socket); channel.on('close', () => socket.destroy()); }); socket.on('error', reject); });
     client.on('session', accept => {
       const session = accept(); session.on('pty', accept => accept()); session.on('window-change', accept => accept?.());
-      session.on('shell', accept => { const stream = accept(); stream.write('remote-ready\r\n'); stream.on('data', data => { received.push(data.toString()); stream.write(data); const marker = data.toString().match(/777;(fanbox-[a-f0-9-]+);/); if(marker) stream.write('fixture-visible-output\r\n\x1b]777;' + marker[1] + ';0\x07'); }); });
+      session.on('shell', accept => { const stream = accept(); stream.write('remote-ready\r\n'); stream.on('data', data => { const input = data.toString(); received.push(input); stream.write(data);
+        if (input === 'hello\r') stream.write('\r\n[tester@fixture ~]$ ');
+        const marker = input.match(/777;(fanbox-[a-f0-9-]+);/); if(marker) stream.write('fixture-visible-output\r\n\x1b]777;' + marker[1] + ';0\x07'); }); });
       session.on('exec', (accept, _, info) => { const stream = accept(); received.push(info.command); if (info.command.includes('__FANBOX_OS__')) { stream.write('__FANBOX_OS__Linux\n__FANBOX_SHELL__/bin/bash\n__FANBOX_CWD__/\n'); stream.exit(0); stream.end(); } else if (info.command.includes('wait-forever')) { stream.on('signal', accept => { accept?.(); stream.close(); }); } else { stream.write('fixture-command-result\n'); stream.exit(0); stream.end(); } });
       session.on('sftp', accept => {
         const sftp = accept(), handles = new Map(); let seq = 0;
@@ -95,13 +97,14 @@ let model, proxy, socks;
   const encryptedKey = path.join(root, 'encrypted.key'); fs.writeFileSync(encryptedKey, crypto.createPrivateKey(key).export({ type: 'pkcs1', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'secret-test' }));
   const encryptedProfile = store.save({ host: '127.0.0.1', port, username: 'tester', auth: 'key', keyPath: encryptedKey }); await ssh.connect('encrypted-key-test', encryptedProfile, 80, 24);
   const ask = ssh.ask; ssh.ask = (_, signal) => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(Error('cancelled prompt')), { once: true }));
-  const pendingLogin = ssh.connect('cancel-login', ephemeral, 80, 24); setTimeout(() => ssh.disconnect('cancel-login'), 20); await assert.rejects(pendingLogin, /cancelled prompt/); ssh.ask = ask;
+  const cancellableProfile = store.save({ host: '127.0.0.1', port, username: 'tester' });
+  const pendingLogin = ssh.connect('cancel-login', cancellableProfile, 80, 24); setTimeout(() => ssh.disconnect('cancel-login'), 20); await assert.rejects(pendingLogin, /cancelled prompt/); ssh.ask = ask;
   const originalAsk = ssh.ask; let rejectedPrompts = 0; ssh.ask = async challenge => { rejectedPrompts++; return challenge.prompts.map(() => 'still-wrong'); };
   const rejected = store.save({ host: '127.0.0.1', port, username: 'tester', password: 'wrong' }); await assert.rejects(ssh.connect('bad-password', rejected, 80, 24)); assert(!ssh.sessions.has('bad-password')); assert.equal(rejectedPrompts, 2, 'each retry must request fresh input, maximum three submissions'); ssh.ask = originalAsk;
   let retryPrompts = 0; ssh.ask = async challenge => { if (challenge.instruction.includes('认证失败')) retryPrompts++; return challenge.prompts.map(p => /code/i.test(p.prompt) ? '123456' : 'secret-test'); };
   await ssh.connect('retry-password', rejected, 80, 24); assert.equal(retryPrompts, 1); ssh.disconnect('retry-password');
   const interactiveWrong = store.save({ host: '127.0.0.1', port, username: 'interactive', password: 'wrong' }); retryPrompts = 0; await ssh.connect('retry-interactive', interactiveWrong, 80, 24); assert.equal(retryPrompts, 1); ssh.disconnect('retry-interactive'); ssh.ask = originalAsk;
-  store.data.fingerprints[`127.0.0.1:${port}`] = 'changed'; accept = false; await assert.rejects(ssh.connect('changed-host', profile, 80, 24)); accept = true; store.data.fingerprints = {};
+  store.data.fingerprints[`127.0.0.1:${port}`] = 'changed'; accept = false; await assert.rejects(ssh.connect('changed-host', cancellableProfile, 80, 24)); accept = true; store.data.fingerprints = {};
   let toolName = 'execute_command', modelRequests = [], rounds = 0;
   model = http.createServer(async (req, res) => { let body = ''; for await (const chunk of req) body += chunk; const request = JSON.parse(body); modelRequests.push(request); const message = ++rounds % 2 ? { role: 'assistant', tool_calls: [{ id: 'call-1', type: 'function', function: { name: toolName, arguments: JSON.stringify(toolName === 'execute_command' ? { command: 'echo fixture' } : { input: 'hello\r', expectedEnvironment: 'fixture Linux bash' }) } }] } : { role: 'assistant', content: '执行完成' }; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ choices: [{ message }] })); }); await listen(model);
   const target = id => ({ subscribeOutput: fn => { const stream = ssh.get(id).stream, handler = b => fn(b.toString()); stream.on('data', handler); return () => stream.off('data', handler); }, profileId: profile, environment: ssh.get(id).environment, input: text => ssh.input(id, text), output: () => ssh.get(id).output });

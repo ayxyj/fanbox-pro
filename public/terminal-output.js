@@ -35,6 +35,44 @@
       dispose() { disposed = true; queue = []; finishFlush(false); },
     };
   }
-  if (typeof module !== 'undefined') module.exports = { createTerminalOutput };
-  else root.createTerminalOutput = createTerminalOutput;
+  // SSH already has a bounded upstream queue. xterm schedules and parses
+  // those writes in order, yielding between chunks so the display can paint.
+  function createSshTerminalOutput(write, acknowledge) {
+    let pending = 0, disposed = false;
+    const waiters = [];
+    const parsed = new Map();
+    const finishFlush = value => { for (const resolve of waiters.splice(0)) resolve(value); };
+    return {
+      receive(data, generation) {
+        if (disposed) return;
+        let start = 0;
+        while (start < data.length) {
+          let end = Math.min(start + 8192, data.length);
+          const last = data.charCodeAt(end - 1);
+          if (end < data.length && last >= 0xd800 && last <= 0xdbff) end--;
+          const chunk = data.slice(start, end);
+          start = end;
+          pending++;
+          write(chunk, () => {
+            if (disposed) return;
+            if (generation !== undefined) {
+              if (!parsed.size) queueMicrotask(() => {
+                for (const [id, count] of parsed) acknowledge(count, id);
+                parsed.clear();
+              });
+              parsed.set(generation, (parsed.get(generation) || 0) + chunk.length);
+            }
+            if (--pending === 0) finishFlush(true);
+          });
+        }
+      },
+      flush() {
+        if (disposed) return Promise.resolve(false);
+        return pending ? new Promise(resolve => waiters.push(resolve)) : Promise.resolve(true);
+      },
+      dispose() { disposed = true; parsed.clear(); finishFlush(false); },
+    };
+  }
+  if (typeof module !== 'undefined') module.exports = { createTerminalOutput, createSshTerminalOutput };
+  else Object.assign(root, { createTerminalOutput, createSshTerminalOutput });
 })(typeof window === 'undefined' ? globalThis : window);

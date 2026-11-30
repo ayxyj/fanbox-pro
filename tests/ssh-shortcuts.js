@@ -12,7 +12,10 @@ assert.throws(() => store.saveShortcut({ profileId: b, id, name: 'cross-profile'
 assert.throws(() => store.saveShortcut({ profileId: a, name: 'control', command: '\x03' }), /控制字符/);
 store.save({ ...store.list().find(p => p.id === a), name: 'Edited profile' });
 assert.equal(store.shortcuts(a)[0].id, id, 'editing SSH must retain shortcuts');
-assert.equal(store.get(a).terminalType, 'xterm');
+assert.equal(store.get(a).terminalType, 'xterm-256color');
+store.save({ id: b, host: 'test-b', username: 'tester', terminalType: 'xterm' });
+store.save({ id: b, host: 'test-b', username: 'tester', name: 'Bastion' });
+assert.equal(store.get(b).terminalType, 'xterm', 'Editing a bastion preserves its terminal mode');
 store.renameShortcutGroup({ profileId: a, group: 'Ops', name: 'Daily' });
 assert.equal(new RemoteStore(root, {}).shortcuts(a)[0].group, 'Daily');
 store.renameShortcutGroup({ profileId: a, group: 'Daily', name: '' });
