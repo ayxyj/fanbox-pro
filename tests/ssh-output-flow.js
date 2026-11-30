@@ -69,6 +69,16 @@ const server = new Server({ hostKeys: [key] }, peer => {
       assert.equal(data.join('').replace('STDERR END\r\n', ''), payload, 'Output drained without losing text at channel close');
       assert.ok(data.join('').includes('STDERR END\r\n'));
     }
+    const exits = [];
+    const trackExit = event => exits.push(event);
+    events.on('pty:exit', trackExit);
+    const badProfile = { ...profile, port: 1 };
+    const origGet = ssh.store.get;
+    ssh.store.get = () => badProfile;
+    await assert.rejects(ssh.connect('bad', 'fixture', 80, 24));
+    ssh.store.get = origGet;
+    events.off('pty:exit', trackExit);
+    assert.equal(exits.length, 0, 'Failed initial SSH connect must not emit pty:exit');
     console.log('PASS SSH output backpressure, UTF-8 transcript and stderr drain, stale generation on reconnect');
   } finally {
     ssh.disconnect('terminal');

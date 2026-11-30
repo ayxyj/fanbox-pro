@@ -17,10 +17,10 @@ module.exports = {
     this.questions ||= new Map();
     const token = randomBytes(6).toString('hex');
     return new Promise(resolve => {
-      const entry = { token, route, userid: route.userid, q, selected: new Set(q.nativeMenu ? q.selectedIndices || [] : []), busy: false, page: 0 };
+      const entry = { token, route, userid: route.userid, q, selected: new Set(q.nativeMenu ? q.selectedIndices || [] : []), busy: false, page: 0, delivered: false };
       let settled = false;
       const abort = () => finish(null);
-      const finish = answer => { if (settled) return; settled = true; clearTimeout(timer); signal.removeEventListener('abort', abort); this.questions.delete(token); if(q.nativeMenu && signal.aborted)this.say(route,'终端问题已变化或已在本机处理，原卡片失效。').catch(()=>{}); resolve(this.valid(route) && !signal.aborted ? answer : null); };
+      const finish = answer => { if (settled) return; settled = true; clearTimeout(timer); signal.removeEventListener('abort', abort); this.questions.delete(token); if(q.nativeMenu && signal.aborted && entry.delivered && this.valid(route))this.say(route,'终端问题已变化或已在本机处理，原卡片失效。').catch(()=>{}); resolve(this.valid(route) && !signal.aborted ? answer : null); };
       const timer = setTimeout(abort, Math.max(1, deadline - Date.now()));
       entry.finish = finish; this.questions.set(token, entry); signal.addEventListener('abort', abort, { once: true });
       if (signal.aborted) return abort();
@@ -38,6 +38,7 @@ module.exports = {
             ? '点击选项可勾选/取消，最后点击“提交选择”；也可直接回复完整的选择编号，如：1 3 或 1,3（会立即提交，以本次编号替换卡片勾选）。至少选择一项。'
             : q.fixedOptions ? '点击选项或直接回复编号，如：1。选择“其他/自定义”后可继续填写文字。' : '点击选项、回复编号，或直接回复自定义内容。';
         await this.say(route, `${q.title || 'Claude 提问'} · ${mode}\n会话 #${route.number} · ${route.project}\n\n${q.question}\n\n${details}\n\n${guide}\n${q.nativeMenu ? '回复“取消”可退出当前问题。终端与企业微信同步，本机操作后旧问题可能失效。' : ''}${q.searchable ? '\n回复“搜索 关键词”筛选历史会话。' : ''}\n多个问题并存时请指定回答：/回答 ${token} 您的答案\n4 分钟内有效。`);
+        entry.delivered = true;
         if (settled || !this.valid(route)) return abort();
         try { await this.client.sendMessage(route.userid, { msgtype: 'template_card', template_card: this.questionCard(entry) }); }
         catch { if(!settled)await this.say(route,`选项卡片发送失败，请直接按上方提示回复，或发送 /回答 ${token} 您的答案。`); }
@@ -105,7 +106,7 @@ module.exports = {
     let entries = [...(this.questions?.values() || [])].filter(e => e.userid === userid && this.valid(e.route) && (explicit ? e.token === explicit[1] : e.route === route));
     if (!entries.length) { if(explicit){await this.send(userid,'该问题已处理或已过期。');return true;} return false; }
     if (entries.length > 1) { await this.send(userid,'当前有多个待回答问题，请按问题提示使用 /回答 编号 内容。');return true; }
-    const entry = entries[0], raw = explicit ? explicit[2] : text;
+    const entry = entries[0], raw = (explicit ? explicit[2] : text).replace(/\r\n?/g, '\n');
     while(entry.busy)await new Promise(resolve=>(entry.waiters ||= []).push(resolve));
     if(entry.token && this.questions.get(entry.token)!==entry)return true;
     if(entry.q.nativeMenu){

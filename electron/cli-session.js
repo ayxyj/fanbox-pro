@@ -230,7 +230,9 @@ class CLISessions {
       if (s.trustPending) throw Error('请先在企微信任卡片中选择“信任目录”或“不信任，退出”');
       if (t.pendingInput) throw Error('终端有未提交的本地输入，请先清空');
       if (s.pending) throw Error('CLI 正在处理上一条消息，请等待结果，或先 /stop 中断');
-      if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 16000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(prompt)) throw Error('消息为空、过长或包含终端控制字符');
+      if (typeof prompt !== 'string') throw Error('消息为空、过长或包含终端控制字符');
+      prompt = prompt.replace(/\r\n?/g, '\n');
+      if (!prompt.trim() || prompt.length > 16000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(prompt)) throw Error('消息为空、过长或包含终端控制字符');
       s.slashCommand = uiCommand(prompt);
       this.beginTask(id,s); s.localInput=false;
       const taskId = s.taskId;

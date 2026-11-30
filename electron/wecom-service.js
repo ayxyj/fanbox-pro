@@ -148,8 +148,8 @@ class WecomService {
       if (body.quote) { route = this.quotedRoute(userid, body.quote); this.focus.set(userid, route.key); this.changed(); }
       else route = this.focused(userid);
       if (route && route.mode !== 'ai' && this.activeCLI && !this.activeCLI(route.sessionId)) route.mode = 'ai';
-      const nativeText = [...(this.questions?.values() || [])].some(e=>e.route===route && e.q.nativeText);
-      if ((!text.startsWith('/') || nativeText && !['/stop','/aiquit','/retry','/list','/sel','/状态','/bridge'].includes(text.split(/\s/)[0])) && await this.answerQuestionText(userid, route, rawText)) return;
+      const acceptsText = [...(this.questions?.values() || [])].some(e => e.route === route && (e.q.nativeText || (!e.q.nativeMenu && !e.q.fixedOptions)));
+      if ((!text.startsWith('/') || acceptsText && !['/stop','/aiquit','/retry','/list','/sel','/状态','/bridge'].includes(text.split(/\s/)[0])) && await this.answerQuestionText(userid, route, rawText)) return;
       if (await this.bridgeCommand(userid, text)) return;
     } catch (error) { await this.send(userid, error.message); return; }
     let key = route?.key;
@@ -190,7 +190,7 @@ class WecomService {
     finally { route.busy = false; route.runId = ''; this.changed(); }
   }
   closed(sessionId) {
-    for (const [key, route] of this.routes) if (route.sessionId === sessionId) { this.closeCLI(sessionId); route.unsubscribe?.(); clearTimeout(route.flushTimer); for (const approval of this.approvals.values()) if (approval.routeKey === key) approval.finish(false); this.routes.delete(key); }
+    for (const [key, route] of this.routes) if (route.sessionId === sessionId) { this.routes.delete(key); route.unsubscribe?.(); clearTimeout(route.flushTimer); for (const approval of this.approvals.values()) if (approval.routeKey === key) approval.finish(false); this.closeCLI(sessionId); }
     this.changed();
   }
 }

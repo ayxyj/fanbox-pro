@@ -31,6 +31,8 @@ const menu='Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEnter to confirm
  const boxed=parseMenu(['│ Which one? │','│ ❯ 1. One │','│   2. Two │','│ Enter to select · Esc to cancel │','╰────────────────╯']);assert.equal(boxed.options.length,2);
  const normalize=require('../electron/cli-result-hook').normalize;assert.equal(normalize({hook_event_name:'Notification',notification_type:'elicitation_dialog'}).kind,'awaiting-input');
  assert.equal(parseMenu(['Printed prose','1. Yes','2. No','Enter to confirm']),null);
+ const withStatusBar=parseMenu(['Which option?','❯ 1. Yes','  2. No','Enter to select · Esc to cancel','────────────────','? for shortcuts · bypass permissions on']);
+ assert(withStatusBar && withStatusBar.options.length===2);
  const route={userid:'u',number:1,project:'fixture'},sent=[];const service={...questions,valid:r=>r===route,say:async(r,t)=>sent.push(t),send:async()=>{},client:{sendMessage:async()=>{},updateTemplateCard:async()=>{}}};
  const controller=new AbortController(),q={nativeMenu:true,fixedOptions:true,question:'Choose',title:'CLI',options:Array.from({length:10},(_,i)=>({label:'Choice '+i})),multiSelect:true};
  const promise=service.askCLIQuestion(route,q,controller.signal,Date.now()+10000);await delay(1);const entry=[...service.questions.values()][0];assert(service.questionCard(entry).button_list.length<=6);

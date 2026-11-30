@@ -16,7 +16,7 @@ function parseMenu(lines, fingerprint = JSON.stringify) {
  // The workspace trust dialog has no keyboard-help footer in some Claude versions.
  if (footer < 0 && lines.some(l=>/Quick safety check:|Do you trust (?:the files in )?this folder/i.test(l)) && lines.some(l=>/Yes, I trust this folder/i.test(l)) && lines.some(l=>/No, exit/i.test(l))) footer=lines.findLastIndex(l=>l.trim())+1;
  if (footer < 0) return null;
- const tail = lines.slice(footer + 1).filter(line=>!/^\s*[─━┌┐└┘╭╮╰╯]+\s*$/.test(line)).join('').trim();
+ const tail = lines.slice(footer + 1).filter(line=>!/^\s*[─━┌┐└┘╭╮╰╯]+\s*$/.test(line)&&!/(?:\?\s+for shortcuts|shift\+tab|(?:auto|plan|default|manual) mode|accept edits|bypass permissions)/i.test(line)).join('').trim();
  if (tail) return null;
  const body=lines.slice(0,footer), resume=body.some(l=>/(?:Resume|Continue|Search).*session|Select a conversation/i.test(l));
  let options=[];let selected=-1,contextStart=0,optionsEnd=body.length;

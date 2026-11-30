@@ -98,7 +98,7 @@ class NativeInteraction {
   const waitFor=async test=>{const end=Date.now()+this.ackTimeout;do{if(!live())return false;await flush();if(test(this.menu()))return true;await delay(this.keyDelay);}while(Date.now()<end);return false;};
   let navigation=false;
   if(answer.cancel){steps.push({key:'\x1b'});this.customContext=null;}
-  else if(menu.kind==='input'&&typeof answer.text==='string'){if(!answer.text.trim()||answer.text.length>4000||/[\x00-\x08\x0b-\x1f\x7f]/.test(answer.text))throw Error('Invalid answer');steps.push({key:'\x1b[200~'+answer.text+'\x1b[201~'},{key:'\r'});}
+  else if(menu.kind==='input'&&typeof answer.text==='string'){const text=answer.text.replace(/\r\n?/g,'\n');if(!text.trim()||text.length>4000||/[\x00-\x08\x0b-\x1f\x7f]/.test(text))throw Error('Invalid answer');steps.push({key:'\x1b[200~'+text+'\x1b[201~'},{key:'\r'});}
   else if(answer.search!==undefined && menu.kind==='resume'){
    const value=String(answer.search);if(!value||value.length>200||/[\x00-\x1f\x7f]/.test(value))throw Error('Invalid search');
    steps.push({key:'\x15'},{key:value});navigation=true;
@@ -145,6 +145,7 @@ class NativeInteraction {
   }catch{if(live())this.notify('终端尚未确认选择生效，已停止继续输入。请发送 /retry 重试，或在本机处理。');}
   finally{
    if(this.current===entry){
+    if(menu.kind==='input'&&submitted)this.customContext=null;
     this.submittedKey=confirmedIdle?null:key;
     this.invalidate();this.lastFingerprint=confirmedIdle?null:menu.fingerprint;
     // The next screen may be stable already. Keep looking briefly even if

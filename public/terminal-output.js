@@ -26,7 +26,7 @@
     }
     return {
       receive(data, generation) {
-        if (disposed) return;
+        if (disposed || !data) return;
         queue.push({data, generation});
         // Give xterm the first chunk immediately so it can parse key echoes promptly.
         if (!writing && !scheduled) drain();
@@ -37,7 +37,7 @@
   }
   // SSH already has a bounded upstream queue. xterm schedules and parses
   // those writes in order, yielding between chunks so the display can paint.
-  function createSshTerminalOutput(write, acknowledge) {
+  function createSshTerminalOutput(write, acknowledge = () => {}) {
     let pending = 0, disposed = false;
     const waiters = [];
     const parsed = new Map();

@@ -214,6 +214,7 @@ class SSHService {
   }
   disconnect(id) {
     const s = this.sessions.get(id); if (!s || s.closed) return;
+    const wasConnected = s.status === 'connected';
     s.closed = true;
     s.abort.abort(); s.zmodem?.close();
     for (const t of this.transfers.values()) if (t.sessionId === id) t.abort.abort();
@@ -223,7 +224,8 @@ class SSHService {
     if (![...this.sessions.values()].some(session => session.clients === s.clients)) {
       for (const client of s.clients.slice().reverse()) client.end();
     }
-    this.emit('remote:status', { id, status: 'disconnected' }); this.emit('pty:exit', { id, exitCode: 0 });
+    this.emit('remote:status', { id, status: 'disconnected' });
+    if (wasConnected) this.emit('pty:exit', { id, exitCode: 0 });
   }
   get(id) { const s = this.sessions.get(id); if (!s || s.closed || s.status !== 'connected') throw Error('SSH 会话未连接'); return s; }
   async detectEnvironment(id, signal) {

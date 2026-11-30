@@ -950,7 +950,21 @@ function animateLayout() {
   const mb = $('#main-body'); if (!mb) return;
   mb.classList.add('lay-anim');
   clearTimeout(animateLayout._t);
-  animateLayout._t = setTimeout(() => mb.classList.remove('lay-anim'), 280);
+  const panel = $('#terminal-panel');
+  if (animateLayout._onEnd && panel) panel.removeEventListener('transitionend', animateLayout._onEnd);
+  const done = () => {
+    clearTimeout(animateLayout._t);
+    if (animateLayout._onEnd && panel) panel.removeEventListener('transitionend', animateLayout._onEnd);
+    animateLayout._onEnd = null;
+    if (!mb.classList.contains('lay-anim')) return;
+    mb.classList.remove('lay-anim');
+    if (typeof term !== 'undefined') term.fitActive();
+  };
+  animateLayout._onEnd = event => {
+    if (event.target === panel && /^(?:width|height|flex-basis)$/.test(event.propertyName)) done();
+  };
+  if (panel) panel.addEventListener('transitionend', animateLayout._onEnd);
+  animateLayout._t = setTimeout(done, 280);
 }
 function showPreviewPanel() {
   if (previewMaximized) togglePreviewMax(false);
@@ -2005,7 +2019,7 @@ function bindTerminalResizer() {
   const handle = $('#terminal-resizer');
   let dragging = false, raf = null, target = null, squeeze = false;
   const SNAP = 48; // 拖到离边缘 48px 内 → 吸附成全铺（fm-squeezed），不再留丑陋的残条
-  const fitNow = () => { const s = term.sessions.find((x) => x.id === term.active); if (s && s.fit) { try { s.fit.fit(); } catch { /* */ } } };
+  const fitNow = () => { const s = term.sessions.find((x) => x.id === term.active); if (s && s.fit) { try { refreshTerminalLayout(s, false, false); } catch { /* */ } } };
   const apply = () => {
     raf = null;
     if (target == null) return;
@@ -2054,7 +2068,7 @@ function bindTerminalResizer() {
     dragging = false; handle.classList.remove('dragging');
     document.body.style.userSelect = ''; document.body.style.cursor = '';
     if (raf) { cancelAnimationFrame(raf); raf = null; }
-    apply(); fitNow();
+    if (target != null) apply(); else fitNow();
     const panel = $('#terminal-panel');
     localStorage.setItem('fb_term_squeeze', squeeze ? '1' : '0');
     if (term.dock === 'bottom') localStorage.setItem('fb_term_h', parseInt(panel.style.height, 10) || 280);
@@ -2527,14 +2541,19 @@ const term = {
   // 用户输入统一入口：记 lastInput 供回显过滤（击键/粘贴/拖路径/跟随 cd 引发的重绘不算 agent 干活）
   input(id, d) {
     const s = this.sessions.find((x) => x.id === id);
+    const protocolReply = typeof d === 'string' && /^(?:\x1b\[[IO]|\x1b\[[?>=]?[\d;]*[cRn]|\x1b\[\??\d+;\d+\$y|\x1b\[\d+(?:;\d+)*t|\x1bP[01]\$r[ -~]*?\x1b\\|\x1b\][^\x07]*(?:\x07|\x1b\\))+$/.test(d);
     if (s) {
       if (s.connecting && !s.authenticating) return;
-      s.lastInput = Date.now();
-      // 回车多半提交了条命令（cd 这类被回显过滤、不走 busy 周期），稍后把标题对齐真实目录
-      if (!s.sshProfile && d.indexOf('\r') !== -1) { clearTimeout(s._cwdT); s._cwdT = setTimeout(() => this.refreshCwd(s, true), 800); }
+      if (!protocolReply) {
+        s.lastInput = Date.now();
+        // 回车多半提交了条命令（cd 这类被回显过滤、不走 busy 周期），稍后把标题对齐真实目录
+        if (!s.sshProfile && d.indexOf('\r') !== -1) { clearTimeout(s._cwdT); s._cwdT = setTimeout(() => this.refreshCwd(s, true), 800); }
+      }
     }
-    const panel = $('#terminal-panel');
-    if (panel.classList.contains('term-awaiting')) panel.classList.remove('term-awaiting');
+    if (!protocolReply) {
+      const panel = $('#terminal-panel');
+      if (panel.classList.contains('term-awaiting')) panel.classList.remove('term-awaiting');
+    }
     window.fanboxPty.input(id, d);
   },
   // 点终端里的文件名/路径 → 结合 cwd + 回扫 scrollback + 搜索定位真实文件，在翻箱里打开
@@ -2679,7 +2698,7 @@ const term = {
     const writeOutput = (data, done) => xterm.write(data, done);
     sess.output = sess.sshProfile
       ? createSshTerminalOutput(writeOutput, (count, generation) => window.fanboxPty.outputParsed(id, count, generation))
-      : createTerminalOutput(writeOutput);
+      : createTerminalOutput(writeOutput, (count, generation) => { if (generation !== undefined) window.fanboxPty.outputParsed(id, count, generation); });
     this.sessions.push(sess);
     this.activate(id);
     updateWatches(); // 新终端的项目目录也纳入监听
@@ -2690,6 +2709,7 @@ const term = {
     const spawnedSize={cols:xterm.cols,rows:xterm.rows};
     const r = await window.fanboxPty.spawn({ id, cwd: startDir, ...spawnedSize, autorun, shell: options.shell, sshProfile: options.sshProfile });
     sess.connecting = false;
+    if (!this.sessions.includes(sess)) return sess;
     if (r.environment) sess.environment = r.environment;
     if (r.title) sess.title = r.title;
     if (!r.ok) { sess.dead = true; xterm.write('\r\n  \x1b[31m终端启动失败：' + (r.error || '') + '\x1b[0m\r\n'); }
@@ -2827,13 +2847,12 @@ const term = {
   async respawn(sess) {
     sess.dead = false;
     sess.connecting = !!sess.sshProfile;
-    if (sess.connecting) {
-      this.renderTabs();
-      if (!await sess.output.flush() || !this.sessions.includes(sess)) return;
-    }
+    if (sess.connecting) this.renderTabs();
+    if (!await sess.output.flush() || !this.sessions.includes(sess)) return;
     sess.xterm.reset(); // 清掉死亡残留，新 shell 提示符不和旧画面叠在一起
     const r = await window.fanboxPty.spawn({ id: sess.id, cwd: sess.startDir || state.cwd, cols: sess.xterm.cols, rows: sess.xterm.rows, shell: sess.shell, sshProfile: sess.sshProfile });
     sess.connecting = false;
+    if (!this.sessions.includes(sess)) return;
     if (r.environment) sess.environment = r.environment;
     if (!r.ok) { sess.dead = true; sess.xterm.write('\x1b[31m重开失败：' + (r.error || '') + '\x1b[0m\r\n'); }
     else sess.cwd = r.cwd || sess.startDir;
@@ -2892,6 +2911,7 @@ const term = {
       this._fitFrame = null;
       const current = this.sessions.find(x => x.id === this.active);
       if (!current || !current.host.isConnected || !current.host.clientWidth || !current.host.clientHeight) return;
+      if ($('#main-body')?.classList.contains('lay-anim') && !current.needsDisplayRecovery && !current.needsRendererRecovery) return;
       try {
         if (refreshTerminalLayout(current, !!current.needsDisplayRecovery, !!current.needsRendererRecovery)) {
           current.needsDisplayRecovery = false;
@@ -3809,8 +3829,9 @@ if (window.fanboxPty) {
       if(session.dead||!term.sessions.includes(session))throw Error('Terminal closed');
       const xterm=session.xterm,buffer=xterm.buffer.active;
       const lines=Array.from({length:xterm.rows},(_,i)=>buffer.getLine(buffer.baseY+i)?.translateToString(true)||'');
+      const cleanLines=lines.map(line=>line.replace(/^\s*│ ?/,'').replace(/\s*│\s*$/,''));
       let menu=window.parseTerminalMenu(lines);
-      if(!menu&&customContext&&lines.some(l=>/enter.*submit/i.test(l))&&lines.some(l=>/^\s*[❯>›]\s*(?:\d+[.)]\s*)?$/.test(l)))menu={kind:'input',question:customContext,options:[],selected:0,multi:false,footer:'Enter to submit'};
+      if(!menu&&customContext&&cleanLines.some(l=>/(?:enter.*(?:submit|confirm|continue)|esc.*(?:cancel|back|exit))/i.test(l))&&cleanLines.some(l=>/^\s*[❯>›]\s*(?:(?:\d+[.)]\s*)?(?:type\s+(?:something|your\s+answer)\.{0,3})?)?$/i.test(l)))menu={kind:'input',question:customContext,options:[],selected:0,multi:false,footer:'Enter to submit'};
       // Only recognized question data crosses IPC; the full screen stays here.
       window.fanboxPty.sendQuestion({id,requestId,menu,idle:!menu&&window.terminalIdle(lines,buffer.cursorY)});
     }catch{window.fanboxPty.sendQuestion({id,requestId,error:true});}

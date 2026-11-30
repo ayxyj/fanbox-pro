@@ -54,6 +54,11 @@ catch (e) { console.error('[fanbox] node-pty 未就绪（跑 npm run rebuild）�
 
 const terminals = new Map();
 const terminalCwds = new Map(); // id -> cwd（Windows 无 /proc/pid/cwd / lsof，直接缓存）
+const localFlows = new Map();
+const cancelledSpawns = new Set();
+const LOCAL_OUTPUT_HIGH_WATER = 256 * 1024;
+const LOCAL_OUTPUT_LOW_WATER = 128 * 1024;
+let localOutputGeneration = 0;
 const terminalQuestions = require('./terminal-question').createTerminalQuestions({getWindow:()=>win,hasTerminal:id=>terminals.has(id)});
 ipcMain.handle('pty:question',(event,{id,customContext})=>{assertWindowSender(event);return terminalQuestions.request(id,customContext);});
 ipcMain.on('pty:question-response',(event,data)=>terminalQuestions.receive(event.sender,data));
@@ -410,13 +415,15 @@ app.on('window-all-closed', () => {
 ipcMain.handle('pty:options',e=>{remoteWorkspace.guard(e);return localTerminalOptions;});
 ipcMain.handle('pty:spawn', async (e, { id, cwd, cols, rows, autorun, shell: requestedShell, sshProfile }) => {
   remoteWorkspace.guard(e);
+  cancelledSpawns.delete(id);
   if (terminals.has(id) || remoteWorkspace.ssh.sessions.has(id)) return { ok: false, error: '会话 ID 已存在' };
   if (sshProfile) {
     try {
       const result = await remoteWorkspace.ssh.connect(id, sshProfile, cols || 80, rows || 24);
+      if (cancelledSpawns.delete(id)) { remoteWorkspace.ssh.disconnect(id); return { ok: false, error: '连接已取消' }; }
       terminals.set(id, { remote: true, write: data => remoteWorkspace.ssh.input(id, data), resize: (cols, rows) => remoteWorkspace.ssh.resize(id, cols, rows), kill: () => remoteWorkspace.ssh.disconnect(id) });
       return result;
-    } catch (error) { return { ok: false, error: error.message }; }
+    } catch (error) { cancelledSpawns.delete(id); return { ok: false, error: error.message }; }
   }
   if (!pty) return { ok: false, error: 'node-pty 未编译，跑：npm run rebuild' };
   if (requestedShell && !['cmd', 'powershell'].includes(requestedShell)) return { ok: false, error: '未知终端类型' };
@@ -461,14 +468,32 @@ ipcMain.handle('pty:spawn', async (e, { id, cwd, cols, rows, autorun, shell: req
       env,
     });
   } catch (err) { remoteWorkspace.releaseCLI(id); return { ok: false, error: err.message }; }
+  if (cancelledSpawns.delete(id)) {
+    try { p.kill(); } catch { /* */ }
+    remoteWorkspace.releaseCLI(id);
+    return { ok: false, error: '会话已关闭' };
+  }
+  const flow = { generation: ++localOutputGeneration, inFlight: 0, paused: false };
+  localFlows.set(id, flow);
   terminals.set(id, p);
   terminalCwds.set(id, startCwd);
   remoteWorkspace.localStarted(id, shellPath, startCwd);
-  p.onData((data) => { remoteWorkspace.localOutput(id, data); if (win && !win.isDestroyed()) win.webContents.send('pty:data', { id, data }); });
+  p.onData((data) => {
+    remoteWorkspace.localOutput(id, data);
+    if (win && !win.isDestroyed()) {
+      flow.inFlight += data.length;
+      if (!flow.paused && flow.inFlight >= LOCAL_OUTPUT_HIGH_WATER && typeof p.pause === 'function') {
+        flow.paused = true;
+        try { p.pause(); } catch { /* */ }
+      }
+      win.webContents.send('pty:data', { id, data, generation: flow.generation });
+    }
+  });
   p.onExit(({ exitCode }) => {
     remoteWorkspace.localClosed(id);
     terminals.delete(id);
     terminalCwds.delete(id);
+    localFlows.delete(id);
     if (win && !win.isDestroyed()) win.webContents.send('pty:exit', { id, exitCode });
   });
   return { ok: true, cwd: startCwd };
@@ -516,10 +541,31 @@ ipcMain.handle('drop:save', (e, { name, buf }) => {
 
 ipcMain.on('pty:input', (e, { id, data }) => { try { remoteWorkspace.guard(e); if (remoteWorkspace.authInput(id, data)) return; const p = terminals.get(id); if (p) { if (!p.remote) remoteWorkspace.noteInput(id, data); p.write(data); } } catch {} });
 ipcMain.on('pty:output-parsed', (e, { id, count, generation }) => {
-  try { remoteWorkspace.guard(e); remoteWorkspace.ssh.acknowledgeOutput(id, count, generation); } catch { /* Stale renderer */ }
+  try {
+    remoteWorkspace.guard(e);
+    if (remoteWorkspace.ssh.sessions.has(id)) {
+      remoteWorkspace.ssh.acknowledgeOutput(id, count, generation);
+      return;
+    }
+    const p = terminals.get(id), flow = localFlows.get(id);
+    if (p && !p.remote && flow && flow.generation === generation && Number.isSafeInteger(count) && count > 0 && count <= flow.inFlight) {
+      flow.inFlight -= count;
+      if (flow.paused && flow.inFlight <= LOCAL_OUTPUT_LOW_WATER && typeof p.resume === 'function') {
+        flow.paused = false;
+        try { p.resume(); } catch { /* */ }
+      }
+    }
+  } catch { /* Stale renderer */ }
 });
 ipcMain.on('pty:resize', (e, { id, cols, rows }) => { try { remoteWorkspace.guard(e); } catch { return; } const p = terminals.get(id); if (p) { try { if(resizePty(p,cols,rows))remoteWorkspace.resized(id,cols,rows); } catch { /* */ } } });
-ipcMain.on('pty:kill', (e, { id }) => { try { remoteWorkspace.guard(e); } catch { return; } remoteWorkspace.localClosed(id); if (remoteWorkspace.ssh.sessions.has(id)) remoteWorkspace.ssh.disconnect(id); const p = terminals.get(id); if (p) { try { p.kill(); } catch { /* */ } terminals.delete(id); terminalCwds.delete(id); } });
+ipcMain.on('pty:kill', (e, { id }) => {
+  try { remoteWorkspace.guard(e); } catch { return; }
+  if (!terminals.has(id) && !remoteWorkspace.ssh.sessions.has(id)) cancelledSpawns.add(id);
+  remoteWorkspace.localClosed(id);
+  if (remoteWorkspace.ssh.sessions.has(id)) remoteWorkspace.ssh.disconnect(id);
+  const p = terminals.get(id);
+  if (p) { try { p.kill(); } catch { /* */ } terminals.delete(id); terminalCwds.delete(id); localFlows.delete(id); }
+});
 
 // lsof 在非 UTF-8 locale 下会把中文路径按字节转义成 \xe8 字面量（GUI 启动的 app 不继承 shell 的 locale，
 // 正中这个坑：标签标题乱码、双击定位失效）。调 lsof 时显式给 UTF-8 locale，这里再留一层 \xNN 解码兜底
