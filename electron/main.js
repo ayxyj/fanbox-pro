@@ -515,6 +515,9 @@ ipcMain.handle('drop:save', (e, { name, buf }) => {
 });
 
 ipcMain.on('pty:input', (e, { id, data }) => { try { remoteWorkspace.guard(e); if (remoteWorkspace.authInput(id, data)) return; const p = terminals.get(id); if (p) { if (!p.remote) remoteWorkspace.noteInput(id, data); p.write(data); } } catch {} });
+ipcMain.on('pty:output-parsed', (e, { id, count, generation }) => {
+  try { remoteWorkspace.guard(e); remoteWorkspace.ssh.acknowledgeOutput(id, count, generation); } catch { /* Stale renderer */ }
+});
 ipcMain.on('pty:resize', (e, { id, cols, rows }) => { try { remoteWorkspace.guard(e); } catch { return; } const p = terminals.get(id); if (p) { try { if(resizePty(p,cols,rows))remoteWorkspace.resized(id,cols,rows); } catch { /* */ } } });
 ipcMain.on('pty:kill', (e, { id }) => { try { remoteWorkspace.guard(e); } catch { return; } remoteWorkspace.localClosed(id); if (remoteWorkspace.ssh.sessions.has(id)) remoteWorkspace.ssh.disconnect(id); const p = terminals.get(id); if (p) { try { p.kill(); } catch { /* */ } terminals.delete(id); terminalCwds.delete(id); } });
 

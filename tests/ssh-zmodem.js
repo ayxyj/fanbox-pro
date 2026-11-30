@@ -22,6 +22,7 @@ function pair(options={}){
  p.peer.consume=bytes=>receiver.consume(bytes);
  receiver.set_sender(bytes=>{for(const byte of bytes)p.deliver(b=>p.app.consume(Buffer.from(b)),[byte]);});
  receiver.on('offer',o=>{const chunks=[];o.accept({on_input:b=>chunks.push(Buffer.from(b))}).then(()=>received.push(Buffer.concat(chunks)));});
+ p.app.consume(Buffer.from('ordinary output with a * and no handshake\r\n'));
  receiver.start();await until(()=>received.length===2&&!p.app.job);assert.deepEqual(received,[payload,payload]);assert.equal(p.errors.length,0);assert(!p.logs.includes(payload.subarray(50,100).toString()));
  p.app.close();
  // sz: remote sender initiates, peer sentry gets the receiver response.

@@ -2490,6 +2490,7 @@ const term = {
   input(id, d) {
     const s = this.sessions.find((x) => x.id === id);
     if (s) {
+      if (s.connecting && !s.authenticating) return;
       s.lastInput = Date.now();
       // 回车多半提交了条命令（cd 这类被回显过滤、不走 busy 周期），稍后把标题对齐真实目录
       if (d.indexOf('\r') !== -1) { clearTimeout(s._cwdT); s._cwdT = setTimeout(() => this.refreshCwd(s, true), 800); }
@@ -2636,8 +2637,10 @@ const term = {
       } catch { /* 回退默认 DOM renderer */ }
     }
     if (fit) try { fit.fit(); } catch { /* */ }
-    const sess = { id, xterm, fit, host, sshProfile: options.sshProfile, shell: options.shell || (window.fanboxEnv?.platform === 'win32' ? 'powershell' : undefined), repoDir: options.sshProfile ? undefined : options.repoDir, dead: false, status: 'idle', unread: false, startDir, title: baseOf(startDir || '') || 'shell' };
-    sess.output = createTerminalOutput((data, done) => xterm.write(data, done));
+    const sess = { id, xterm, fit, host, sshProfile: options.sshProfile, connecting: !!options.sshProfile, shell: options.shell || (window.fanboxEnv?.platform === 'win32' ? 'powershell' : undefined), repoDir: options.sshProfile ? undefined : options.repoDir, dead: false, status: 'idle', unread: false, startDir, title: baseOf(startDir || '') || 'shell' };
+    sess.output = createTerminalOutput((data, done) => xterm.write(data, done), (count, generation) => {
+      if (generation !== undefined) window.fanboxPty.outputParsed(id, count, generation);
+    });
     this.sessions.push(sess);
     this.activate(id);
     updateWatches(); // 新终端的项目目录也纳入监听
@@ -2647,6 +2650,7 @@ const term = {
     });
     const spawnedSize={cols:xterm.cols,rows:xterm.rows};
     const r = await window.fanboxPty.spawn({ id, cwd: startDir, ...spawnedSize, autorun, shell: options.shell, sshProfile: options.sshProfile });
+    sess.connecting = false;
     if (r.environment) sess.environment = r.environment;
     if (r.title) sess.title = r.title;
     if (!r.ok) { sess.dead = true; xterm.write('\r\n  \x1b[31m终端启动失败：' + (r.error || '') + '\x1b[0m\r\n'); }
@@ -2783,11 +2787,18 @@ const term = {
   },
   async respawn(sess) {
     sess.dead = false;
+    sess.connecting = !!sess.sshProfile;
+    if (sess.connecting) {
+      this.renderTabs();
+      if (!await sess.output.flush() || !this.sessions.includes(sess)) return;
+    }
     sess.xterm.reset(); // 清掉死亡残留，新 shell 提示符不和旧画面叠在一起
     const r = await window.fanboxPty.spawn({ id: sess.id, cwd: sess.startDir || state.cwd, cols: sess.xterm.cols, rows: sess.xterm.rows, shell: sess.shell, sshProfile: sess.sshProfile });
+    sess.connecting = false;
     if (r.environment) sess.environment = r.environment;
     if (!r.ok) { sess.dead = true; sess.xterm.write('\x1b[31m重开失败：' + (r.error || '') + '\x1b[0m\r\n'); }
     else sess.cwd = r.cwd || sess.startDir;
+    if (sess.sshProfile) this.renderTabs();
   },
   activate(id) {
     const changed = this.active !== id;
@@ -2961,7 +2972,7 @@ const term = {
     } catch { /* 通知不可用就算了 */ }
   },
   tabLabel(s) {
-    if (s.sshProfile) return s.title || 'SSH';
+    if (s.sshProfile) return s.connecting ? 'SSH 连接中…' : s.title || 'SSH';
     const agent = {claude:'Claude',codebuddy:'CodeBuddy',codex:'Codex'}[s.agent];
     if (agent) {
       const peers = this.sessions.filter(x=>x.agent===s.agent);
@@ -2992,7 +3003,7 @@ const term = {
   renderTabs() {
     const bar = $('#term-tabs');
     const signature = JSON.stringify([this.active, state.theme, this.sessions.map(s =>
-      [s.id, s.dead, s.status, s.unread, s.cwd, s.startDir, s.repoDir, s.title, s.agent])]);
+      [s.id, s.dead, s.status, s.unread, s.cwd, s.startDir, s.repoDir, s.title, s.agent, s.connecting])]);
     if (bar.dataset.signature === signature) { this.updateTabNav(); return; }
     bar.dataset.signature = signature;
     const scroll = bar.scrollLeft;

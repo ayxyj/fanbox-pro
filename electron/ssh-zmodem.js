@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { randomUUID } = require('crypto');
 const { once } = require('events');
+const INITIAL_HEADER = Buffer.from([0x2a, 0x2a, 0x18, 0x42, 0x30]);
 
 function safeName(name) {
   const base = String(name || '').replace(/\\/g, '/').split('/').pop().replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_').replace(/[. ]+$/, '');
@@ -61,7 +62,22 @@ class SSHZmodem {
   }
   consume(bytes) {
     if (this.closed) return;
-    try { this.sentry.consume(Array.from(bytes)); }
+    try {
+      if (!this.sentry.get_confirmed_session()) {
+        const cache = this.sentry._cache;
+        const input = cache.length ? Buffer.concat([Buffer.from(cache), bytes]) : bytes;
+        if (input.indexOf(INITIAL_HEADER) === -1) {
+          // The sentry forwards initial bytes immediately but also keeps a
+          // parsing cache. Retain only a possible fragmented header prefix.
+          let length = Math.min(INITIAL_HEADER.length - 1, input.length);
+          while (length && !input.subarray(-length).equals(INITIAL_HEADER.subarray(0, length))) length--;
+          this.sentry._cache = length ? Array.from(input.subarray(-length)) : [];
+          this.terminal(bytes);
+          return;
+        }
+      }
+      this.sentry.consume(Array.from(bytes));
+    }
     catch (error) { if (this.job) this.cancel('传输协议错误：' + (error.message || error)); else { this.reset(); this.terminal(Buffer.from('\r\n[ZMODEM 数据无法解析，请重新执行 rz / sz]\r\n')); } }
   }
   input(text) {

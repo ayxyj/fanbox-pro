@@ -90,7 +90,7 @@ function installRemoteWorkspace({ app, ipcMain, dialog, safeStorage, getWindow, 
     return true;
   }
   const policies = new Map();
-  const ssh = new SSHService({ store, confirm, emit, ask,
+  const ssh = new SSHService({ store, confirm, emit, ask, outputFlowControl: true,
     chooseUpload: async () => { const result = await dialog.showOpenDialog(getWindow(), { title: 'ZMODEM：选择上传到 SSH 的文件', properties: ['openFile', 'multiSelections'] }); return result.canceled ? [] : result.filePaths; },
     chooseDownload: async name => { const result = await dialog.showSaveDialog(getWindow(), { title: 'ZMODEM：保存 SSH 下载文件', defaultPath: name }); return result.canceled ? null : result.filePath; }
   });

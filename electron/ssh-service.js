@@ -9,6 +9,10 @@ const { pipeline } = require('stream/promises');
 const { StringDecoder } = require('string_decoder');
 const { SSHZmodem } = require('./ssh-zmodem');
 const { noteInput } = require('./shell-context');
+const { isTerminalReply } = require('./terminal-protocol');
+const { createProbeOutputFilter, detectEnvironment, promptKind } = require('./ssh-environment');
+const OUTPUT_HIGH_WATER = 256 * 1024;
+const OUTPUT_LOW_WATER = 128 * 1024;
 const call = (object, method, ...args) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(Error(`SSH ${method} 请求超时`)), 30000);
   try { object[method](...args, (e, result) => { clearTimeout(timer); e ? reject(e) : resolve(result); }); }
@@ -17,7 +21,7 @@ const call = (object, method, ...args) => new Promise((resolve, reject) => {
 const quote = value => "'" + String(value).replace(/'/g, "'\\''") + "'";
 
 class SSHService {
-  constructor({ store, confirm, emit, ask, chooseUpload, chooseDownload }) { this.chooseUpload = chooseUpload; this.chooseDownload = chooseDownload; this.store = store; this.confirm = confirm; this.emit = emit; this.ask = ask || (async () => { throw Error('需要输入 SSH 认证信息'); }); this.sessions = new Map(); this.transfers = new Map(); }
+  constructor({ store, confirm, emit, ask, chooseUpload, chooseDownload, outputFlowControl = false }) { this.outputFlowControl = outputFlowControl; this.outputGeneration = 0; this.chooseUpload = chooseUpload; this.chooseDownload = chooseDownload; this.store = store; this.confirm = confirm; this.emit = emit; this.ask = ask || (async () => { throw Error('需要输入 SSH 认证信息'); }); this.sessions = new Map(); this.transfers = new Map(); }
   async proxySocket(p) {
     if (!p.proxy?.host) return undefined;
     const proxy = p.proxy, port = Number(proxy.port);
@@ -148,11 +152,27 @@ class SSHService {
       s.stream = await call(s.client, 'shell', { term: profile.terminalType || 'xterm', cols, rows });
       if (s.closed) { s.stream.close(); throw Error('连接已取消'); }
       const decoder = new StringDecoder('utf8');
-      const publish = text => { s.output = (s.output + text).slice(-32000); this.emit('pty:data', { id, data: text });
+      const stderrDecoder = new StringDecoder('utf8');
+      if (this.outputFlowControl) {
+        s.outputGeneration = ++this.outputGeneration;
+        s.outputInFlight = 0;
+      }
+      const publish = text => {
+        if (!text || s.closed) return;
+        s.output = (s.output + text).slice(-32000);
+        if (s.outputGeneration !== undefined) {
+          s.outputInFlight += text.length;
+          if (!s.outputPaused && s.outputInFlight >= OUTPUT_HIGH_WATER) {
+            s.outputPaused = true;
+            s.stream.pause();
+            s.stream.stderr.pause();
+          }
+        }
+        this.emit('pty:data', { id, data: text, generation: s.outputGeneration });
         clearTimeout(s.environmentTimer);
-        if (!s.environmentAutoFailed && (s.environment.os === 'unknown' && !s.interactiveTargetUnknown || s.interactiveTargetUnknown && s.autoDetectAfterLogin)) {
+        if (!s.environmentDetection && !s.environmentAutoFailed && (s.environment.os === 'unknown' && !s.interactiveTargetUnknown || s.interactiveTargetUnknown && s.autoDetectAfterLogin)) {
           s.environmentTimer = setTimeout(() => {
-            if (s.closed || s.inputLine?.trim() || !require('./ssh-environment').promptKind(s.output)) return;
+            if (s.closed || s.inputLine?.trim() || !promptKind(s.output)) return;
             this.detectEnvironment(id, s.abort.signal).catch(() => {
               s.environmentAutoFailed = true;
               if (!s.closed) this.emit('remote:status', { id, status: s.status, environment: { ...s.environment, interactiveTargetUnknown: true }, error: '自动识别系统失败，请在 AI 面板确认当前系统' });
@@ -160,28 +180,44 @@ class SSHService {
           }, 700);
         }
       };
-      const data = chunk => {
-        const text = decoder.write(chunk);
-        if (s.environmentProbe) { s.environmentProbe.text += text; return; }
-        publish(text);
-      };
+      const stdout = text => s.environmentProbe ? s.environmentProbe.receive(text) : publish(text);
+      const data = chunk => stdout(decoder.write(chunk));
       s.hideEnvironmentProbe = (command, marker) => {
         const originalPrompt = s.output.split(/[\r\n]/).filter(line => line.trim()).at(-1) || '';
-        const probe = { text: '' }; s.environmentProbe = probe;
-        return () => new Promise(resolve => setTimeout(() => {
-          if (s.environmentProbe === probe) s.environmentProbe = null;
-          if (!s.closed) {
-            const visible = require('./ssh-environment').hideProbeText(probe.text, command, marker, originalPrompt);
-            if (visible) publish(visible);
-          }
-          resolve();
-        }, 100));
+        if (s.environmentProbe) {
+          clearTimeout(s.probeCleanupTimer);
+          s.environmentProbe.finish();
+        }
+        const probe = createProbeOutputFilter(command, marker, originalPrompt, publish);
+        s.environmentProbe = probe;
+        const finish = () => {
+          s.environmentProbe = null;
+          probe.finish();
+        };
+        // An interrupted probe can still reply later. Continue filtering its
+        // signature while passing through ordinary output immediately.
+        s.probeCleanupTimer = setTimeout(finish, 5000);
+        return succeeded => {
+          if (!succeeded) return;
+          clearTimeout(s.probeCleanupTimer);
+          // The new prompt can arrive in a separate packet.
+          s.probeCleanupTimer = setTimeout(finish, 100);
+        };
       };
       if (this.chooseUpload && this.chooseDownload) s.zmodem = new SSHZmodem({ stream: s.stream, terminal: data, chooseUpload: this.chooseUpload, chooseDownload: this.chooseDownload });
-      s.stream.on('data', chunk => s.zmodem ? s.zmodem.consume(chunk) : data(chunk)); s.stream.stderr.on('data', data);
+      s.stream.on('data', chunk => s.zmodem ? s.zmodem.consume(chunk) : data(chunk));
+      s.stream.stderr.on('data', chunk => publish(stderrDecoder.write(chunk)));
+      s.stream.once('end', () => stdout(decoder.end()));
+      s.stream.stderr.once('end', () => publish(stderrDecoder.end()));
       s.stream.on('error', error => this.emit('remote:status', { id, status: 'error', error: error.message }));
-      s.onClientClose = () => this.disconnect(id);
-      s.stream.once('close', s.onClientClose); s.client.once('close', s.onClientClose);
+      let openReaders = 2;
+      const closed = () => {
+        if (--openReaders !== 0 || s.closed) return;
+        s.environmentProbe?.finish();
+        this.disconnect(id);
+      };
+      s.stream.once('close', closed);
+      s.stream.stderr.once('close', closed);
       s.status = 'connected'; this.emit('remote:status', { id, status: s.status, environment: s.environment });
       return { ok: true, cwd: s.environment.cwd, environment: s.environment, title: `${profile.name} · SSH` };
     } catch (error) { this.disconnect(id); throw error; }
@@ -191,7 +227,7 @@ class SSHService {
     s.closed = true;
     clearTimeout(s.environmentTimer); s.abort.abort(); s.zmodem?.close();
     for (const t of this.transfers.values()) if (t.sessionId === id) t.abort.abort();
-    if (s.onClientClose) s.client.removeListener('close', s.onClientClose);
+    clearTimeout(s.probeCleanupTimer);
     this.sessions.delete(id);
     s.stream?.close();
     if (![...this.sessions.values()].some(session => session.clients === s.clients)) {
@@ -205,7 +241,7 @@ class SSHService {
     if (s.zmodem?.job) throw Error('文件传输中，请完成后再操作终端');
     if (s.environmentDetection) return s.environmentDetection;
     s.environmentDetection = (async () => {
-      const detected = await require('./ssh-environment').detectEnvironment(s, signal || s.abort.signal);
+      const detected = await detectEnvironment(s, signal || s.abort.signal);
       if (this.get(id) !== s) throw Error('SSH 会话已更换');
       s.environment = { ...s.environment, ...detected };
       s.interactiveTargetUnknown = false;
@@ -216,7 +252,27 @@ class SSHService {
     try { return await s.environmentDetection; }
     finally { s.environmentDetection = null; }
   }
-  input(id, data) { const s = this.get(id); if (s.zmodem?.input(data)) return; s.inputRevision=(s.inputRevision||0)+1; noteInput(s, data); s.stream.write(data); }
+  input(id, data) {
+    const s = this.get(id);
+    if (s.zmodem?.input(data)) return;
+    if (!isTerminalReply(data)) {
+      s.inputRevision = (s.inputRevision || 0) + 1;
+      s.environmentProbe?.interrupt();
+      noteInput(s, data);
+    }
+    s.stream.write(data);
+  }
+  acknowledgeOutput(id, count, generation) {
+    const s = this.sessions.get(id);
+    if (!s || generation === undefined || s.outputGeneration !== generation ||
+        !Number.isSafeInteger(count) || count <= 0 || count > s.outputInFlight) return;
+    s.outputInFlight -= count;
+    if (s.outputPaused && s.outputInFlight <= OUTPUT_LOW_WATER) {
+      s.outputPaused = false;
+      s.stream.resume();
+      s.stream.stderr.resume();
+    }
+  }
   resize(id, cols, rows) { this.get(id).stream.setWindow(rows, cols, 0, 0); }
   execClient(client, command, { timeout = 60000, signal, onData } = {}) {
     return new Promise((resolve, reject) => {

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('fanboxPty', {
   options: () => ipcRenderer.invoke('pty:options'),
   spawn: (opts) => ipcRenderer.invoke('pty:spawn', opts),
   input: (id, data) => ipcRenderer.send('pty:input', { id, data }),
+  outputParsed: (id, count, generation) => ipcRenderer.send('pty:output-parsed', { id, count, generation }),
   resize: (id, cols, rows) => ipcRenderer.send('pty:resize', { id, cols, rows }),
   kill: (id) => ipcRenderer.send('pty:kill', { id }),
   cwd: (id) => ipcRenderer.invoke('pty:cwd', { id }),

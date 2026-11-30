@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('assert/strict'),crypto=require('crypto');
 const {Server}=require('ssh2'),{SSHService}=require('../electron/ssh-service');
-const {hideProbeText}=require('../electron/ssh-environment');
+const {createProbeOutputFilter}=require('../electron/ssh-environment');
 const key=crypto.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({type:'pkcs1',format:'pem'});
 const peers=new Set(),events=[];
 const server=new Server({hostKeys:[key]},client=>{
@@ -32,7 +32,27 @@ const server=new Server({hostKeys:[key]},client=>{
   assert(!visible.includes('__FB_'));assert(!visible.includes('uname -s'));assert(visible.includes('background notice'));assert(visible.includes('Welcome'));
   assert.equal((visible.match(/user@host/g)||[]).length,1,'probe prompt does not duplicate existing prompt');
   assert(!ssh.get('test').output.includes('__FB_'));
-  assert.equal(hideProbeText('real output\r\n','probe\r','__FB_nonce__','[user@host ~]$'),'real output\r\n');
+  let output = '';
+  const filter = createProbeOutputFilter('probe command\r', '__FB_nonce__', '[user@host ~]$ ', text => output += text);
+  filter.receive('pro');
+  filter.receive('be command\r\nreal output');
+  assert.equal(output, 'real output', 'Unrelated partial lines do not wait for probe completion');
+  filter.receive(' and echo\r\n\x1b[');
+  filter.receive('32m__FB_no');
+  filter.receive('nce__Linux\r\n[user@ho');
+  filter.receive('st ~]$ ');
+  filter.receive('next user echo');
+  assert.equal(output, 'real output and echo\r\nnext user echo');
+  filter.finish();
+  assert.equal(output, 'real output and echo\r\nnext user echo');
+  output = '';
+  const interrupted = createProbeOutputFilter('probe command\r', '__FB_nonce__', '[user@host ~]$ ', text => output += text);
+  interrupted.interrupt();
+  interrupted.receive('p');
+  assert.equal(output, 'p', 'A keystroke matching the start of the probe command is shown immediately');
+  interrupted.receive('\r\n__FB_no');
+  interrupted.receive('nce__Linux\r\n');
+  assert.equal(output, 'p\r\n', 'A late probe nonce is still hidden');
   console.log('PASS: automatic detection succeeds, fragmented probe hidden, original prompt and unrelated output retained');
  }finally{ssh.disconnect('test');for(const peer of peers)peer.end();server.close()}
-})().catch(error=>{console.error(error);for(const peer of peers)peer.destroy();server.close();process.exitCode=1});
+})().catch(error=>{console.error(error);for(const peer of peers)peer.end();server.close();process.exitCode=1});

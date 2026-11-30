@@ -1,16 +1,64 @@
 'use strict';
 const { randomBytes } = require('crypto');
-function hideProbeText(text, command, marker, originalPrompt) {
-  const plain = value => value.replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
-  const lines = text.split(/(\r?\n)/);
-  let result = '';
-  for (let i = 0; i < lines.length; i += 2) {
-    const line = plain(lines[i]).trim();
-    if (line.includes(command.trim()) || line.includes(marker)) continue;
-    if (line && line === plain(originalPrompt).trim()) continue;
-    result += lines[i] + (lines[i + 1] || '');
-  }
-  return result;
+const plain = value => value.replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+
+// Only hold a partial line while it can still be probe output. Background
+// messages and keystroke echoes must continue through the interactive stream.
+function createProbeOutputFilter(command, marker, originalPrompt, publish) {
+  const echo = command.trim();
+  const prompt = plain(originalPrompt).trimStart();
+  const signatures = [echo, marker, ...(prompt ? [prompt + echo] : [])];
+  let pending = '', ordinaryLine = false, sawResult = false, interrupted = false;
+  return {
+    receive(text) {
+      let visible = '';
+      for (const part of text.match(/[^\n]*\n|[^\n]+/g) || []) {
+        const complete = part.endsWith('\n');
+        if (ordinaryLine) {
+          visible += part;
+          ordinaryLine = !complete;
+          continue;
+        }
+        pending += part;
+        const line = plain(pending).trimStart();
+        // An ANSI escape prefix can itself be split across SSH packets.
+        const prefix = line.replace(/\x1b(?:\[[0-?]*[ -/]*|\][^\x07]*)?$/, '');
+        const matches = signatures.some(signature => line.startsWith(signature));
+        const couldMatch = interrupted
+          ? prefix.startsWith('__FB_') && marker.startsWith(prefix)
+          : signatures.some(signature => signature.startsWith(prefix)) || (prompt && prompt.startsWith(prefix));
+        if (complete) {
+          if (line.startsWith(marker)) sawResult = true;
+          if (!matches && !(sawResult && !interrupted && prompt && line.trimEnd() === prompt.trimEnd())) visible += pending;
+          pending = '';
+        } else if (!line) {
+          visible += pending;
+          pending = '';
+        } else if (sawResult && !interrupted && prompt && line === prompt) {
+          pending = '';
+        } else if (pending.length > 4096 || (!matches && !couldMatch)) {
+          visible += pending;
+          pending = '';
+          ordinaryLine = true;
+        }
+      }
+      if (visible) publish(visible);
+    },
+    interrupt() {
+      interrupted = true;
+      const line = plain(pending).trimStart();
+      if (pending && !line.startsWith('__FB_') && !signatures.some(signature => line.startsWith(signature))) {
+        publish(pending);
+        pending = '';
+        ordinaryLine = true;
+      }
+    },
+    finish() {
+      const line = plain(pending).trimStart();
+      if (pending && !signatures.some(signature => line.startsWith(signature))) publish(pending);
+      pending = '';
+    },
+  };
 }
 function promptKind(output) {
   const text = String(output).replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g,'').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
@@ -32,7 +80,7 @@ async function detectEnvironment(session, signal, timeout = 5000) {
   return new Promise((resolve,reject)=>{
     let output='',timer,done=false;
     let releaseProbe;
-    const finish=(error,value)=>{if(done)return;done=true;clearTimeout(timer);session.stream.off('data',read);session.stream.off('close',closed);signal?.removeEventListener('abort',abort);session.abort.signal.removeEventListener('abort',closed);Promise.resolve(releaseProbe?.()).then(()=>error?reject(error):resolve(value),reject);};
+    const finish=(error,value)=>{if(done)return;done=true;clearTimeout(timer);session.stream.off('data',read);session.stream.off('close',closed);signal?.removeEventListener('abort',abort);session.abort.signal.removeEventListener('abort',closed);releaseProbe?.(!!value);error?reject(error):resolve(value);};
     const abort=()=>finish(Error('系统识别已取消'));
     const closed=()=>finish(Error('SSH 连接已关闭'));
     const read=chunk=>{
@@ -51,4 +99,4 @@ async function detectEnvironment(session, signal, timeout = 5000) {
     try {releaseProbe=session.hideEnvironmentProbe?.(command,marker);session.stream.write(command);}catch(error){finish(error);}
   });
 }
-module.exports={promptKind,detectEnvironment,hideProbeText};
+module.exports={promptKind,detectEnvironment,createProbeOutputFilter};
