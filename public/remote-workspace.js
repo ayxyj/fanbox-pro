@@ -236,7 +236,7 @@
     const id = event.target.closest('[data-session-id]')?.dataset.sessionId; if (!id) return;
     event.preventDefault();
     const session = term.sessions.find(s => s.id === id);
-    const actions = [{ label: 'AI 操作', fn: wrap(() => openAI(id)) }];
+    const actions = [{ label: 'AI 操作', fn: wrap(() => openAI(id)) }, ...(window.remoteUI.sharedClaudeItems?.(session) || [])];
     if (session?.sshProfile && !session.dead) actions.unshift({ label: '远程文件', fn: wrap(async () => { selected = id; directory = '.'; term.open(); term.activate(id); await open('files'); }) });
     window.fbTerminalClipboard.showMenu(event, actions);
   });

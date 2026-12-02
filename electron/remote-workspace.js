@@ -105,7 +105,7 @@ function installRemoteWorkspace({ app, ipcMain, dialog, safeStorage, getWindow, 
   };
   const sendFile = async (id, file, options = {}) => {
     const route = [...(im?.routes.values() || [])].find(r => r.sessionId === id);
-    if (!route || !im.valid(route)) throw Error('文件发送仅适用于当前已授权的企业微信会话');
+    if (!route || route.shareOnly || !im.valid(route)) throw Error('文件发送仅适用于由企业微信启动的授权会话');
     return require('./wecom-files').sendFile(im, route, file, options);
   };
   const cli = new (require('./cli-session').CLISessions)({ target, sendFile,
@@ -297,6 +297,27 @@ function installRemoteWorkspace({ app, ipcMain, dialog, safeStorage, getWindow, 
   handle('im-wake-run', () => wake.run());
   handle('im-state', () => { im.start(); return im.state(); });
   handle('im-reconnect', () => im.reconnect());
+  const checkManualShare = id => {
+    if (process.platform !== 'win32' || typeof id !== 'string' || !local.has(id) || terminals.get(id)?.remote) throw Error('只支持 FanBox 内嵌的 Windows 本地终端');
+    if (historySessions.has(id) || [...ai.runs.values()].some(run => run.sessionId === id)) throw Error('此终端正在执行内置 AI 任务，请完成后再共享');
+  };
+  handle('im-share-options', async ({ sessionId }) => {
+    checkManualShare(sessionId);
+    const users = im.shareOptions(sessionId);
+    const candidate = await cli.manualTarget(sessionId);
+    return { users, cwd: candidate.cwd };
+  });
+  handle('im-share-terminal', async ({ sessionId, userid }) => {
+    if (typeof userid !== 'string' || !userid) throw Error('请选择一个已绑定账号');
+    checkManualShare(sessionId); im.shareOptions(sessionId, userid);
+    const expected = await cli.manualTarget(sessionId);
+    const generation = im.generation;
+    if (!await confirm('共享此 Claude 会话到企业微信', '接收账号：' + userid + '\n本地目录：' + expected.cwd + '\n\n共享后，可识别的终端问题与选项将发送给此账号，允许其回答当前问题。不会重启 Claude 或发送完整终端输出。')) return { cancelled: true };
+    if (im.generation !== generation) throw Error('企业微信配置已变化，请重新确认');
+    checkManualShare(sessionId);
+    return im.shareTerminal({ sessionId, userid, cwd: expected.cwd }, (authorized, ended) => cli.attachManual(sessionId, expected, { authorized: () => authorized() && !historySessions.has(sessionId), ended }));
+  });
+  handle('im-unshare-terminal', ({ sessionId }) => ({ removed: im.unshareTerminal(sessionId) }));
   handle('im-save', args => im.save(args));
   handle('im-qr-start', () => im.qr.start()); handle('im-qr-cancel', () => im.qr.cancel());
   handle('im-bind', ({ userid }) => im.bind(userid)); handle('im-unbind', ({ userid }) => im.unbind(userid));

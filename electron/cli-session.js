@@ -1,5 +1,5 @@
 'use strict';
-const { inspectProcess } = require('./terminal-process');
+const { inspectProcess, inspectShareableClaude } = require('./terminal-process');
 const fs = require('fs'), path = require('path');
 const { createResultChannel } = require('./cli-result-channel');
 const { CLIProgress } = require('./cli-progress');
@@ -20,8 +20,8 @@ function commandFor(name) {
   throw Error(`未找到 ${name}，请先安装 CLI 并重启软件`);
 }
 class CLISessions {
-  constructor({ target, askNative = null, notify = async () => {}, inspect = inspectProcess, command = commandFor, wait = delay, resultChannel = createResultChannel, confirmTrust = async () => false, confirmPermission = async () => false, askQuestion = async () => null, sendFile = async () => { throw Error('附件通道不可用'); } }) {
-    Object.assign(this, { target, askNative, notify, inspect, command, wait, resultChannel, confirmTrust, confirmPermission, askQuestion, sendFile }); this.sessions = new Map(); this.locks = new Set();
+  constructor({ target, askNative = null, notify = async () => {}, inspect = inspectProcess, inspectManual = inspectShareableClaude, command = commandFor, wait = delay, resultChannel = createResultChannel, confirmTrust = async () => false, confirmPermission = async () => false, askQuestion = async () => null, sendFile = async () => { throw Error('附件通道不可用'); } }) {
+    Object.assign(this, { target, askNative, notify, inspect, inspectManual, command, wait, resultChannel, confirmTrust, confirmPermission, askQuestion, sendFile }); this.sessions = new Map(); this.locks = new Set();
   }
   active(id) { return this.sessions.has(id); }
   async exclusive(id, fn) {
@@ -30,6 +30,7 @@ class CLISessions {
   }
   async start(id, name) {
     return this.exclusive(id, async () => {
+      if (this.sessions.get(id)?.shareOnly) throw Error('请先解除企业微信共享');
       const command = this.command(name), t = this.target(id), state = await this.inspect(t);
       if (this.target(id).identity !== t.identity) throw Error('终端已更换，请重新选择会话');
       if (t.pendingInput) throw Error('终端有未提交输入，请先清空');
@@ -91,6 +92,66 @@ class CLISessions {
       return;
     });
   }
+  async manualTarget(id) {
+    const t = this.target(id);
+    if (t.profileId || t.environment?.os !== 'windows' || !t.readQuestion) throw Error('只支持 FanBox 内嵌的 Windows 本地终端');
+    if (this.active(id)) throw Error('此终端已经接入企业微信');
+    if (t.pendingInput) throw Error('终端有未提交的输入，请先处理');
+    const process = await this.inspectManual(t);
+    if (!process) throw Error('未能确认当前终端只有一个正在运行的 Claude CLI，请在此终端先运行 claude');
+    if (this.target(id).identity !== t.identity || this.active(id)) throw Error('终端状态已变化，请重新选择');
+    return { ...process, identity: t.identity, cwd: t.environment.cwd };
+  }
+  async attachManual(id, expected, { authorized, ended }) {
+    return this.exclusive(id, async () => {
+      const actual = await this.manualTarget(id);
+      if (!authorized() || actual.identity !== expected.identity || actual.pid !== expected.pid || actual.started !== expected.started) {
+        throw Error('Claude 已更换或共享授权失效，请重新确认');
+      }
+      const t = this.target(id);
+      const s = { name: 'claude', shareOnly: true, identity: actual.identity, sending: Promise.resolve(), permissions: new Map() };
+      const live = () => {
+        try { return this.sessions.get(id) === s && authorized() && this.target(id).identity === s.identity; }
+        catch { return false; }
+      };
+      const validate = async () => {
+        if (!live()) return false;
+        const current = await this.inspectManual(t);
+        if (!live()) return false;
+        if (current?.pid !== actual.pid || current.started !== actual.started) { ended(); return false; }
+        return true;
+      };
+      s.native = new NativeInteraction({
+        name: s.name,
+        target: { ...t, validateIdentity: live, validate },
+        // Do not expose history selection or workspace trust via a shared tab.
+        acceptMenu: menu => menu.kind !== 'resume' && !menu.options.some(option => /I trust this folder/i.test(option.label)),
+        ask: async (question, signal) => {
+          if (signal.aborted || !await validate() || signal.aborted) return null;
+          return this.askNative(id, question, signal);
+        },
+        notify: text => { if (live()) this.deliver(id, s, text); },
+      });
+      this.sessions.set(id, s);
+      try {
+        s.unsubscribe = t.subscribeOutput(text => { if (live()) s.native.output(text); });
+        // Detect CLI exit even when the PTY shell stays open. A failed query
+        // doesn't revoke a live share, but never authorizes a question or input.
+        let checking = false;
+        s.shareTimer = setInterval(async () => {
+          if (checking || !live()) return;
+          checking = true;
+          try { await validate(); } catch { /* Retry or fail closed on the next action. */ }
+          finally { checking = false; }
+        }, 12000);
+        s.shareTimer.unref?.();
+        return () => s.native.refresh();
+      } catch (error) {
+        this.close(id);
+        throw error;
+      }
+    });
+  }
   async requestTrust(id, s, directory) {
     const signal = s.trustController.signal;
     const approved = await this.confirmTrust(id, directory, signal, s.name);
@@ -131,6 +192,7 @@ class CLISessions {
     // Match only complete protocol responses; ordinary keys/pastes still cancel.
     if (isTerminalReply(text)) return;
     const s = this.sessions.get(id); if (!s) return;
+    if (s.shareOnly) { s.native.input(text); return; }
     if(/[\r\n]$/.test(text||'')&&!text.startsWith('\x1b[200~')&&!s.nativeMenu&&!s.permissions.size&&!s.trustPending){
       try{const command=uiCommand((this.target(id).pendingInput||'')+text);if(!s.pending||s.slashCommand){s.slashCommand=command;s.commandSubmitted=!!command;}}catch{}
     }
@@ -220,6 +282,7 @@ class CLISessions {
   async run(id, prompt) {
     return this.exclusive(id, async () => {
       const s = this.sessions.get(id); if (!s) throw Error('CLI 会话已退出');
+      if (s.shareOnly) throw Error('共享会话仅可回答当前问题，请在本机提交新任务');
       const t = this.target(id), state = await this.inspect(t);
       if (this.sessions.get(id) !== s || t.identity !== s.identity || state.name !== s.name) throw Error('CLI 未运行或已退出，消息未发送。请 /aiquit 返回 AI，或重新进入 CLI');
       if(s.pending&&s.channel.poll)await s.channel.poll();
@@ -261,9 +324,10 @@ class CLISessions {
     s.progressTimer=setInterval(()=>s.progress?.tick(),1000);s.progressTimer.unref?.();
   }
   retryInteraction(id) { const s=this.sessions.get(id);if(s&&!s.pending&&!s.native?.current&&s.finalDelivery){const text=s.finalDelivery.text;return this.deliver(id,s,text,{final:true}).then(()=>{if(s.finalDelivery?.status==='failed')throw Error('最终回复重发失败，请检查企业微信连接后再 /retry');return '已重新发送上一轮最终回复。';});}const done=ok=>{if(!ok)throw Error(s?.native?.readError?'无法读取本机当前问题，请确认终端窗口正常运行后重试':'当前未识别到待确认的终端问题，请查看本机终端');return '已重新读取并转发本机当前问题，请查看新卡片。';};const result=s?.native?.retry();return result&&typeof result.then==='function'?result.then(done):done(result); }
-  status(id) { const s = this.sessions.get(id); return s ? { taskId: s.taskId, pending: s.pending, text: s.nativeMenu || s.permissions.size || s.trustPending ? '等待您确认或回答' : s.awaitingInput?'正在等待回答，当前问题尚未识别，可发送 /retry 重试':!s.pending ? s.finalDelivery?.status==='failed'?'任务已结束，但最终回复发送失败；可发送 /retry 重发':'本轮已结束或已请求中断' : s.errorNotified ? '服务异常，CLI 可能仍在重试' : s.progress?.current || '仍在处理，尚未收到最终结果' } : null; }
-  stop(id) { this.userInput(id); const s = this.sessions.get(id); if (s) { s.slashCommand=null;s.commandSubmitted=false;s.awaitingInput=false;s.localSubmittedAt=null; s.pending = false; this.finishProgress(s); this.target(id).input('\x03'); } }
+  status(id) { const s = this.sessions.get(id); if (s?.shareOnly) return { pending: false, text: s.native.current?.processing ? '正在核对终端并提交回答' : s.native.current ? '共享会话 · 等待回答' : '共享会话 · 未识别到待答问题（不跟踪任务完成）' }; return s ? { taskId: s.taskId, pending: s.pending, text: s.nativeMenu || s.permissions.size || s.trustPending ? '等待您确认或回答' : s.awaitingInput?'正在等待回答，当前问题尚未识别，可发送 /retry 重试':!s.pending ? s.finalDelivery?.status==='failed'?'任务已结束，但最终回复发送失败；可发送 /retry 重发':'本轮已结束或已请求中断' : s.errorNotified ? '服务异常，CLI 可能仍在重试' : s.progress?.current || '仍在处理，尚未收到最终结果' } : null; }
+  stop(id) { if (this.sessions.get(id)?.shareOnly) throw Error('共享会话不能从企微停止 Claude'); this.userInput(id); const s = this.sessions.get(id); if (s) { s.slashCommand=null;s.commandSubmitted=false;s.awaitingInput=false;s.localSubmittedAt=null; s.pending = false; this.finishProgress(s); this.target(id).input('\x03'); } }
   async leave(id) {
+    if (this.sessions.get(id)?.shareOnly) throw Error('共享会话不能从企微退出 Claude');
     this.userInput(id);
     return this.exclusive(id, async () => {
       if (!this.active(id)) return;
@@ -283,6 +347,6 @@ class CLISessions {
     });
   }
   resize(id, cols, rows) { this.sessions.get(id)?.native?.resize(cols,rows); }
-  close(id) { const s = this.sessions.get(id); if (!s) return; s.native?.close(); this.finishProgress(s); s.trustController?.abort(); this.cancelPermissions(s); s.unsubscribe?.(); s.channel?.close(); this.sessions.delete(id); }
+  close(id) { const s = this.sessions.get(id); if (!s) return; clearInterval(s.shareTimer); s.native?.close(); this.finishProgress(s); s.trustController?.abort(); this.cancelPermissions(s); s.unsubscribe?.(); s.channel?.close(); this.sessions.delete(id); }
 }
 module.exports = { CLISessions, commandFor, inspectProcess };

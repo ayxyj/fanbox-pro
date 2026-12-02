@@ -5,6 +5,7 @@ const HELP = `📱 Code Chat 桥接命令
 • /claude /codex /codebuddy — 进入对应 CLI，原样发送消息
 • /permiss — Claude 权限模式切换一次（Shift+Tab）
 • /retry — 重新发送当前 CLI 终端的待确认问题
+• /取消共享 — 解除手动共享的 Claude 会话，不退出原终端
 • /aiquit — 退出 CLI，恢复 AI 对话
 • /projects [页码] — 列出工作目录下的项目目录
 • /new [项目名] — 新建终端会话
@@ -17,7 +18,7 @@ const HELP = `📱 Code Chat 桥接命令
 直接发消息 = 续聊聚焦会话；引用桥接推送 = 切到那个会话续聊。
 权限请求直接点击卡片上的“批准 / 拒绝”。`.split("\n").join("\n\n");
 module.exports = {
-  ownRoutes(userid) { return [...this.routes.values()].filter(r => r.userid === userid); },
+  ownRoutes(userid) { return [...this.routes.values()].filter(r => r.userid === userid && !r.attaching); },
   focused(userid) { return this.routes.get(this.focus.get(userid)); },
   async newRoute(userid, project = '') {
     const config = this.config();
@@ -33,6 +34,7 @@ module.exports = {
       route.sessionId = await this.createTerminal({ cwd, shell: config.shell, mode: route.mode, userid, routeKey: key, project: route.project });
       if (!this.valid(route)) throw Error('远程授权已撤销');
       if (route.mode !== 'ai') { try { await this.startCLI(route.sessionId, route.mode, cwd); } catch(error) { route.mode = 'ai'; await this.say(route, error.message + '；已保留终端并返回 AI 对话'); } }
+      this.revokedShareFocus.delete(userid);
       return route;
     } catch (error) { this.routes.delete(key); if(this.focus.get(userid) === key) { if(previous) this.focus.set(userid, previous); else this.focus.delete(userid); } throw error; }
     finally { route.busy = false; this.changed(); }
@@ -48,10 +50,16 @@ module.exports = {
     if (!route) throw Error('引用的会话已关闭或不属于您，消息未转发');
     return route;
   },
-  async bridgeCommand(userid, text) {
+  async bridgeCommand(userid, text, privateChat = true) {
     const [command, ...parts] = text.split(/\s+/), arg = text.slice(command.length).trim();
     let route = this.focused(userid);
     const cliName = text.replace(/^\//, '');
+    if (command === '/取消共享') {
+      if (!privateChat) return true;
+      if (arg || !route?.shareOnly) throw Error('请先用 /sel 聚焦手动共享的 Claude 会话，再发送 /取消共享');
+      this.unshareTerminal(route.sessionId, route);
+      await this.send(userid, '企业微信共享已解除，电脑上的 Claude 和终端保持运行。'); return true;
+    }
     if(command === '/retry') {
       if(!route || !this.valid(route) || !['claude','codex','codebuddy'].includes(route.mode))throw Error('请先选择已授权的 CLI 会话');
       await this.say(route,await this.retryCLIInteraction(route.sessionId));return true;
@@ -103,7 +111,7 @@ module.exports = {
       const routes = this.ownRoutes(userid).sort((a, b) => a.number - b.number);
       const listing = routes.map(r => {
         const pending = r.busy || (r.mode !== 'ai' && this.cliStatus?.(r.sessionId)?.pending);
-        return `${r === route ? '▶ 当前' : '•'} #${r.number} ${r.project} · ${r.mode === 'ai' ? 'AI' : r.mode} · ${pending ? '处理中' : '等待消息'}\n切换：/sel ${r.number}\nID: ${r.id}`;
+        return `${r === route ? '▶ 当前' : '•'} #${r.number} ${r.project} · ${r.shareOnly ? 'Claude 共享（仅答题）' : r.mode === 'ai' ? 'AI' : r.mode} · ${pending ? '处理中' : '等待消息'}\n切换：/sel ${r.number}\nID: ${r.id}`;
       }).join('\n\n');
       await this.send(userid, listing ? `会话列表（${routes.length} 个）\n\n${listing}\n\n发送 /sel 编号 或 /list 编号 切换，例如 /sel ${routes[0].number}。编号以列表中的 # 为准。` : '暂无终端会话，发送 /new 创建'); return true;
     }
@@ -111,7 +119,8 @@ module.exports = {
       if (command === '/list' && !/^[1-9]\d*$/.test(arg)) throw Error('用法：/list 查看会话，/list 编号 切换，例如 /list 2');
       const selected = this.ownRoutes(userid).find(r => /^\d+$/.test(arg) ? r.number === Number(arg) : r.id === arg || r.sessionId === arg);
       if (!selected || !arg) throw Error('会话不存在或不属于您，请用 /list 查看编号与 ID');
-      this.focus.set(userid, selected.key); this.changed(); await this.say(selected, `已聚焦 #${selected.number} · ${selected.project}\n模式：${selected.mode === 'ai' ? 'AI' : selected.mode}\n后续消息将发送到这个会话。`); return true;
+      if (selected.shareOnly && !privateChat) return true;
+      this.focus.set(userid, selected.key); this.revokedShareFocus.delete(userid); this.changed(); await this.say(selected, `已聚焦 #${selected.number} · ${selected.project}\n模式：${selected.shareOnly ? 'Claude 共享（仅答题）' : selected.mode === 'ai' ? 'AI' : selected.mode}\n${selected.shareOnly ? '只可回答当前问题，发送 /retry 重新读取。' : '后续消息将发送到这个会话。'}`); return true;
     }
     if (command === '/content') {
       if (!route) throw Error('尚未聚焦会话，请用 /new 或 /sel');

@@ -100,7 +100,7 @@
       event.preventDefault(); event.stopImmediatePropagation();
       const selectedText=xterm.getSelection();
       const session = typeof term !== 'undefined' ? term.sessions.find(s=>s.xterm===xterm) : null;
-      showMenu(event,[{label:'复制选中内容',fn:async()=>{await copy(xterm,selectedText);xterm.focus();},disabled:!selectedText},{label:'粘贴',fn:async()=>{await paste(xterm);xterm.focus();}},{label:'全选',fn:()=>{xterm.selectAll();xterm.focus();}},...(session ? window.remoteUI?.shortcutMenu?.(session.id) || [] : [])]);
+      showMenu(event,[{label:'复制选中内容',fn:async()=>{await copy(xterm,selectedText);xterm.focus();},disabled:!selectedText},{label:'粘贴',fn:async()=>{await paste(xterm);xterm.focus();}},{label:'全选',fn:()=>{xterm.selectAll();xterm.focus();}},...(session ? window.remoteUI?.shortcutMenu?.(session.id) || [] : []), ...(window.remoteUI?.sharedClaudeItems?.(session) || [])]);
     },true);
   }
   function showMenu(event, items) {

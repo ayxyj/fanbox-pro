@@ -17,8 +17,8 @@ const compatibleResume = (oldMenu,newMenu) => {
 const menuKey = menu => menu && hash({kind:menu.kind,question:menu.question,options:menu.options.map(o=>menu.kind==='resume'?sessionKey(o):o.label.replace(/^(?:\[[ x]\]|[☐☑☒✓✔])\s*/i,''))});
 function parseMenu(lines){return require('../public/terminal-question').parseMenu(lines,hash);}
 class NativeInteraction {
- constructor({target,ask,name='claude',notify=()=>{},onMenu=()=>{},onDismiss=()=>{},onIdle=()=>{},settle=400,keyDelay=100,ackTimeout=3000,confirmDelay=200}){
-  Object.assign(this,{target,ask,name,notify,onMenu,onDismiss,onIdle,settle,keyDelay,ackTimeout,confirmDelay});this.revision=0;this.closed=false;this.lastFingerprint=null;this.followUpUntil=0;
+ constructor({target,ask,name='claude',notify=()=>{},onMenu=()=>{},onDismiss=()=>{},onIdle=()=>{},acceptMenu=()=>true,settle=400,keyDelay=100,ackTimeout=3000,confirmDelay=200}){
+  Object.assign(this,{target,ask,name,notify,onMenu,onDismiss,onIdle,acceptMenu,settle,keyDelay,ackTimeout,confirmDelay});this.revision=0;this.closed=false;this.lastFingerprint=null;this.followUpUntil=0;
   // The renderer is the authoritative question reader. Do not maintain a second
   // headless buffer: xterm 5.5 reflow can corrupt it on resolution changes.
   if(!target.readQuestion){const size=target.size?.()||{};this.screen=new Terminal({cols:size.cols||80,rows:size.rows||24,scrollback:0,allowProposedApi:true});}
@@ -37,7 +37,7 @@ class NativeInteraction {
   if(this.closed)return;
   if(!data||typeof data.idle!=='boolean'||!Object.hasOwn(data,'menu'))throw Error('Question reader unavailable');
   const menu=require('./terminal-question').cleanQuestion(data?.menu);
-  this.observedMenu=menu?{...menu,fingerprint:hash(menu)}:null;this.observedIdle=data?.idle===true;this.readError=false;
+  this.observedMenu=menu&&this.acceptMenu(menu)?{...menu,fingerprint:hash(menu)}:null;this.observedIdle=data?.idle===true;this.readError=false;
  }
  scheduleQuestionRefresh(){
   const followUp = !this.current && Date.now() < this.followUpUntil;
@@ -93,7 +93,7 @@ class NativeInteraction {
   entry.processing=true;
   const revision=this.revision,menu=entry.menu,key=menuKey(menu),steps=[];
   let submitted=false,confirmedIdle=false;
-  const live=()=>!this.closed&&!entry.controller.signal.aborted&&this.current===entry&&revision===this.revision;
+  const live=()=>!this.closed&&!entry.controller.signal.aborted&&this.current===entry&&revision===this.revision&&this.target.validateIdentity?.()!==false;
   const flush=()=>this.target.readQuestion?this.readQuestion():new Promise(resolve=>this.screen.write('',resolve));
   const waitFor=async test=>{const end=Date.now()+this.ackTimeout;do{if(!live())return false;await flush();if(test(this.menu()))return true;await delay(this.keyDelay);}while(Date.now()<end);return false;};
   let navigation=false;

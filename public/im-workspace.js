@@ -12,8 +12,14 @@
     dialog.querySelector('[data-accounts]').innerHTML = [...state.users.map(userid => `<tr><td>${esc(userid)}</td><td>已授权</td><td><button data-unbind="${esc(userid)}">解除绑定</button></td></tr>`), ...state.pendingUsers.map(({userid}) => `<tr><td>${esc(userid)}</td><td>等待本机确认</td><td><button data-bind="${esc(userid)}">绑定此账号</button></td></tr>`)].join('') || '<tr><td colspan="3">请先在企业微信中给机器人发送一条私聊消息。</td></tr>';
     for (const b of dialog.querySelectorAll('[data-bind]')) b.onclick = act(async () => { await api('im-bind', { userid:b.dataset.bind }); state = await api('im-state'); accounts(); });
     for (const b of dialog.querySelectorAll('[data-unbind]')) b.onclick = act(async () => { await api('im-unbind', { userid:b.dataset.unbind }); state = await api('im-state'); accounts(); });
-    dialog.querySelector('[data-routes]').innerHTML = state.routes.map(r => `<tr><td>${esc(r.userid)}</td><td>${r.focused ? '▶ ' : ''}#${esc(r.number)} ${esc(r.project)}</td><td>${esc(r.mode === 'ai' ? 'AI 执行' : r.mode + ' CLI')}</td><td>${r.running ? '处理中' : '等待消息'}</td><td><button data-open="${esc(r.sessionId)}">查看终端与会话</button></td></tr>`).join('') || '<tr><td colspan="5">收到已授权账号的任务后创建独立终端。</td></tr>';
-    for (const b of dialog.querySelectorAll('[data-open]')) b.onclick = () => { const id=b.dataset.open; dialog.close(); window.remoteUI.openAI(id); };
+    dialog.querySelector('[data-routes]').innerHTML = state.routes.map(r => `<tr><td>${esc(r.userid)}</td><td>${r.focused ? '▶ ' : ''}#${esc(r.number)} ${esc(r.project)}</td><td>${esc(r.shareOnly ? 'Claude 共享（仅答题）' : r.mode === 'ai' ? 'AI 执行' : r.mode + ' CLI')}</td><td>${r.running ? '处理中' : '等待消息'}</td><td><button data-open="${esc(r.sessionId)}">${r.shareOnly ? '查看原终端' : '查看终端与会话'}</button>${r.shareOnly ? `<button data-unshare="${esc(r.sessionId)}">解除共享</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5">收到已授权账号的任务后创建独立终端。</td></tr>';
+    for (const b of dialog.querySelectorAll('[data-unshare]')) b.onclick = act(async () => { await api('im-unshare-terminal', { sessionId: b.dataset.unshare }); state = await api('im-state'); accounts(); });
+    for (const b of dialog.querySelectorAll('[data-open]')) b.onclick = () => {
+      const id = b.dataset.open, shared = state.routes.some(r => r.shareOnly && r.sessionId === id);
+      dialog.close();
+      if (shared) { term.open(); term.activate(id); }
+      else window.remoteUI.openAI(id);
+    };
     notice(state.error || '');
   }
   async function open() {
@@ -38,6 +44,45 @@
     dialog.querySelector('[data-reconnect]').onclick=act(async()=>{state=await api('im-reconnect');accounts();});
     accounts(); dialog.showModal();
   }
+  let picker;
+  async function shareClaude(session) {
+    if (picker) { picker.focus(); return; }
+    const { users, cwd } = await api('im-share-options', { sessionId: session.id });
+    if (picker || session.dead || !term.sessions.includes(session)) return;
+    const sheet = picker = document.createElement('dialog');
+    sheet.className = 'remote-dialog';
+    sheet.setAttribute('aria-labelledby', 'im-share-title');
+    sheet.innerHTML = '<header><h2 id="im-share-title">共享此 Claude 会话到企业微信</h2></header><section class="dialog-content"><form class="remote-form"><p class="full" data-project></p><label class="full">选择一个已绑定的企微账号<select name="userid" required autofocus></select></label><p class="full">仅共享可识别的待答问题，可随时解除。不会重启现有终端，也不会推送完整输出或最终结果。</p><p class="full dialog-error" role="status"></p><div class="remote-actions full"><button type="button" data-cancel>取消</button><button type="submit">继续</button></div></form></section>';
+    const form = sheet.querySelector('form'), choose = form.elements.userid;
+    sheet.querySelector('[data-project]').textContent = '本地目录：' + cwd;
+    choose.add(new Option('请选择接收账号', '', true, true));
+    for (const user of users) choose.add(new Option(user, user));
+    sheet.querySelector('[data-cancel]').onclick = () => sheet.close();
+    sheet.addEventListener('close', () => { sheet.remove(); picker = null; }, { once: true });
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const submit = form.querySelector('[type=submit]'); submit.disabled = true;
+      try {
+        const result = await api('im-share-terminal', { sessionId: session.id, userid: choose.value });
+        if (result.cancelled) return;
+        sheet.close();
+        toast('已共享到企业微信会话 #' + result.number + '，可发送 /list 查看');
+      } catch (error) { sheet.querySelector('.dialog-error').textContent = error.message; }
+      finally { submit.disabled = false; }
+    };
+    document.body.append(sheet);
+    sheet.showModal();
+  }
+  window.remoteUI.sharedClaudeItems = session => {
+    if (!session || session.sshProfile || session.dead || window.fanboxEnv?.platform !== 'win32') return [];
+    const route = state?.routes?.find(r => r.sessionId === session.id);
+    if (route?.shareOnly) return [{ label: '解除企业微信共享', fn: async () => {
+      try { await api('im-unshare-terminal', { sessionId: session.id }); toast('已解除共享，原终端继续运行'); }
+      catch (error) { toast(error.message, true); }
+    } }];
+    if (route) return [];
+    return [{ label: '共享此 Claude 会话到企业微信', fn: () => shareClaude(session).catch(error => toast(error.message, true)) }];
+  };
   window.remoteUI.imSettings = open;
   fanboxRemote.on('im-settings', () => open().catch(e => alert(e.message)));
   fanboxRemote.on('im', event => { if (event.qr) { notice(event.qr.text); if (event.qr.status==='bound' && dialog) { dialog.querySelector('[data-code]').replaceChildren(); api('im-state').then(s=>{state=s; if(dialog){dialog.querySelector('[name=botId]').value=s.botId;dialog.querySelector('[name=enabled]').checked=s.enabled;accounts();}}); } } else { state=event; accounts(); } });
@@ -45,5 +90,5 @@
     try { const session=await term.newTab(request.cwd, undefined, {shell:request.shell}); if(session.dead) throw Error('本地终端启动失败'); session.title='企微 · '+(request.project || request.userid); term.renderTabs(); await api('im-terminal-created',{token:request.token,sessionId:session.id}); window.remoteUI.openAI(session.id); }
     catch(e){ await api('im-terminal-created',{token:request.token,error:e.message}).catch(()=>{}); }
   });
-  api('im-state').catch(()=>{});
+  api('im-state').then(value => { state ||= value; }).catch(()=>{});
 })();

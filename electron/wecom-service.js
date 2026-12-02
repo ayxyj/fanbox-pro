@@ -3,12 +3,12 @@ const { randomUUID, createHash } = require('crypto');
 const { WSClient } = require('@wecom/aibot-node-sdk');
 const { WecomQR } = require('./wecom-qr');
 const { redact } = require('./im-redact');
-const os = require('os'), fs = require('fs');
+const os = require('os'), fs = require('fs'), path = require('path');
 const clean = text => String(text || '').replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').slice(0,64000);
 class WecomService {
   constructor({ wake, store, emit, createTerminal, runAI, stopAI, target, isClaude, startCLI, cycleCLIPermission, runCLI, retryCLIInteraction, stopCLI = () => {}, leaveCLI = () => {}, closeCLI = () => {}, activeCLI, cliStatus = () => null, releaseSession = () => {}, Client = WSClient }) {
     Object.assign(this, { wake, store, emit, createTerminal, runAI, stopAI, target, isClaude, startCLI, cycleCLIPermission, runCLI, retryCLIInteraction, stopCLI, leaveCLI, closeCLI, activeCLI, cliStatus, releaseSession, Client });
-    this.focus = new Map(); this.numbers = new Map(); this.completedApprovals = new Map();
+    this.focus = new Map(); this.revokedShareFocus = new Set(); this.numbers = new Map(); this.completedApprovals = new Map();
     this.healthEvents = []; this.lastReceivedAt = 0; this.lastSentAt = 0;
     this.routes = new Map(); this.pendingUsers = new Map(); this.approvals = new Map(); this.seen = new Set(this.config().recent || []); this.generation = 0; this.status = 'disabled';
     this.qr = new WecomQR({ onBound: credentials => this.save({ ...credentials, enabled: true }), onState: state => this.emit('remote:im', { qr: state }) });
@@ -16,7 +16,7 @@ class WecomService {
   config() { return { botId: '', enabled: false, allowExecution: false, mode: 'ai', shell: 'cmd', cwd: os.homedir(), permission: 'confirm', notifications: { success: true, failure: true, progress: true }, users: [], ...this.store.data.im }; }
   state() {
     const { secret, recent, conversations, ...config } = this.config();
-    return { ...config, wakeVisible: this.wake?.config().visible === true, hasSecret: !!secret, lastReceivedAt: this.lastReceivedAt, lastSentAt: this.lastSentAt, pendingApprovals: this.approvals.size, healthEvents: this.healthEvents.slice(-20), status: this.status, error: this.lastError || '', pendingUsers: [...this.pendingUsers.values()], routes: [...this.routes.values()].map(r => ({ id: r.id, number: r.number, project: r.project, focused: this.focus.get(r.userid) === r.key, userid: r.userid, sessionId: r.sessionId, running: r.busy, mode: r.mode })) };
+    return { ...config, wakeVisible: this.wake?.config().visible === true, hasSecret: !!secret, lastReceivedAt: this.lastReceivedAt, lastSentAt: this.lastSentAt, pendingApprovals: this.approvals.size, healthEvents: this.healthEvents.slice(-20), status: this.status, error: this.lastError || '', pendingUsers: [...this.pendingUsers.values()], routes: [...this.routes.values()].filter(r => !r.attaching).map(r => ({ id: r.id, number: r.number, project: r.project, focused: this.focus.get(r.userid) === r.key, userid: r.userid, sessionId: r.sessionId, running: r.busy, mode: r.mode, shareOnly: !!r.shareOnly })) };
   }
   health(message) { this.healthEvents.push({at:Date.now(),message}); if(this.healthEvents.length>20)this.healthEvents.shift(); }
   reconnect() {
@@ -60,7 +60,7 @@ class WecomService {
   stop() {
     this.generation++; const oldClient=this.client; this.client=null; oldClient?.disconnect(); this.status = 'disabled';
     for (const approval of this.approvals.values()) approval.finish(false);
-    for (const route of this.routes.values()) { if (route.runId) this.stopAI(route.runId); this.closeCLI(route.sessionId); this.releaseSession(route.sessionId); route.unsubscribe?.(); clearTimeout(route.flushTimer); }
+    for (const route of this.routes.values()) { if (route.shareOnly) { this.unshareTerminal(route.sessionId, route, false); continue; } if (route.runId) this.stopAI(route.runId); this.closeCLI(route.sessionId); this.releaseSession(route.sessionId); route.unsubscribe?.(); clearTimeout(route.flushTimer); }
     this.routes.clear(); this.focus.clear(); this.completedApprovals.clear();
   }
   bind(userid) {
@@ -70,14 +70,61 @@ class WecomService {
   unbind(userid) {
     const config = this.config(); config.users = config.users.filter(id => id !== userid); this.store.data.im = config; this.store.persist();
     for (const approval of this.approvals.values()) if (approval.userid === userid) approval.finish(false);
-    for (const [key, route] of this.routes) if (route.userid === userid) { if (route.runId) this.stopAI(route.runId); this.closeCLI(route.sessionId); this.releaseSession(route.sessionId); route.unsubscribe?.(); clearTimeout(route.flushTimer); this.routes.delete(key); if (this.focus.get(route.userid) === key) this.focus.delete(route.userid); }
+    for (const [key, route] of this.routes) if (route.userid === userid) { if (route.shareOnly) { this.unshareTerminal(route.sessionId, route, false); continue; } if (route.runId) this.stopAI(route.runId); this.closeCLI(route.sessionId); this.releaseSession(route.sessionId); route.unsubscribe?.(); clearTimeout(route.flushTimer); this.routes.delete(key); if (this.focus.get(route.userid) === key) this.focus.delete(route.userid); }
     this.changed();
   }
+  shareOptions(sessionId, userid) {
+    const c = this.config();
+    if (!c.enabled || !c.allowExecution) throw Error('请在 IM 设置启用企业微信连接和远程操作');
+    if (!this.client || this.status !== 'connected') throw Error('企业微信机器人未连接，请先在 IM 设置检查');
+    if (!c.users.length) throw Error('请先在 IM 设置绑定至少一个企业微信账号');
+    if (userid !== undefined && !c.users.includes(userid)) throw Error('所选企业微信账号未绑定');
+    if ([...this.routes.values()].some(r => r.sessionId === sessionId)) throw Error('此终端已接入企业微信');
+    return c.users.slice();
+  }
+  async shareTerminal({ sessionId, userid, cwd }, attach) {
+    if (typeof userid !== 'string' || !userid) throw Error('请选择一个已绑定账号');
+    const cwdKey = typeof cwd === 'string' ? cwd : '';
+    this.shareOptions(sessionId, userid);
+    if ([...this.routes.values()].filter(r => r.userid === userid).length >= 30) throw Error('当前账号会话已满，请先关闭不用的会话');
+    const id = randomUUID(), key = JSON.stringify([this.config().botId, userid, id]);
+    const number = (this.numbers.get(userid) || 0) + 1;
+    this.numbers.set(userid, number);
+    const route = { id, key, number, userid, sessionId, project: path.basename(cwdKey) || '本地 Claude', mode: 'claude', generation: this.generation, shareOnly: true, attaching: true };
+    this.routes.set(key, route);
+    try {
+      const refresh = await attach(() => this.valid(route), () => this.unshareTerminal(sessionId, route));
+      if (!this.valid(route)) throw Error('共享授权已撤销');
+      route.attaching = false;
+      this.focus.set(userid, key); this.revokedShareFocus.delete(userid); this.changed();
+      this.say(route, '电脑端已共享现有 Claude 终端。仅可回答可识别的当前问题；用 /状态 查看、/retry 重新读取、/取消共享 断开。不发送新任务或最终结果。').catch(() => {});
+      await refresh();
+      if (!this.valid(route)) throw Error('共享已结束，请检查本机 Claude');
+      return { userid, number };
+    } catch (error) {
+      if (this.routes.get(key) === route && route.attaching) this.routes.delete(key);
+      else this.unshareTerminal(sessionId, route);
+      throw error;
+    }
+  }
+  unshareTerminal(sessionId, expected, notifyChange = true) {
+    const route = expected || [...this.routes.values()].find(r => r.shareOnly && r.sessionId === sessionId);
+    if (!route?.shareOnly || route.sessionId !== sessionId || this.routes.get(route.key) !== route) return false;
+    this.routes.delete(route.key);
+    if (this.focus.get(route.userid) === route.key) {
+      this.focus.delete(route.userid);
+      this.revokedShareFocus.add(route.userid);
+    }
+    this.closeCLI(sessionId);
+    if (notifyChange) this.changed();
+    return true;
+  }
   async send(userid, text, route) {
-    if (!this.client || !this.config().enabled || !this.config().users.includes(userid)) return;
+    const canSend = () => this.client && this.config().enabled && this.config().users.includes(userid) && (!route?.shareOnly || this.valid(route));
+    if (!canSend()) return;
     // Always send to the requesting user's private chat, never echo terminal data to a group.
     const prefix = route ? `#${route.number} · ${route.project} · ${route.mode === 'ai' ? 'AI' : route.mode} [会话:${route.id.slice(0,8)}]\n\n` : '';
-    let chunk = ''; for (const c of clean(redact(text)) || '（无文本输出）') { if (!this.client || !this.config().enabled || !this.config().users.includes(userid)) return; if (Buffer.byteLength(prefix + chunk + c) > 3800) { await this.client.sendMessage(userid, { msgtype: 'markdown', markdown: { content: prefix + chunk } }); chunk = ''; } chunk += c; } if (chunk) await this.client.sendMessage(userid, { msgtype: 'markdown', markdown: { content: prefix + chunk } });
+    let chunk = ''; for (const c of clean(redact(text)) || '（无文本输出）') { if (!canSend()) return; if (Buffer.byteLength(prefix + chunk + c) > 3800) { await this.client.sendMessage(userid, { msgtype: 'markdown', markdown: { content: prefix + chunk } }); chunk = ''; } chunk += c; } if (chunk && canSend()) await this.client.sendMessage(userid, { msgtype: 'markdown', markdown: { content: prefix + chunk } });
     this.lastSentAt = Date.now(); this.changed();
   }
   async confirm(route, message, detail, options = {}) {
@@ -142,15 +189,25 @@ class WecomService {
       else await this.send(userid, '该确认请求已过期或不属于当前会话');
       return;
     }
-    if (/^\/回答(?:\s|$)/.test(text) && await this.answerQuestionText(userid, null, rawText)) return;
+    const privateChat = body.chattype === 'single';
+    if (/^\/回答(?:\s|$)/.test(text) && await this.answerQuestionText(userid, null, rawText, privateChat)) return;
     let route;
     try {
-      if (body.quote) { route = this.quotedRoute(userid, body.quote); this.focus.set(userid, route.key); this.changed(); }
-      else route = this.focused(userid);
-      if (route && route.mode !== 'ai' && this.activeCLI && !this.activeCLI(route.sessionId)) route.mode = 'ai';
+      route = body.quote ? this.quotedRoute(userid, body.quote) : this.focused(userid);
+      if (route?.shareOnly && !privateChat) return;
+      if (body.quote) { this.focus.set(userid, route.key); this.revokedShareFocus.delete(userid); this.changed(); }
+      if (route && route.mode !== 'ai' && this.activeCLI && !this.activeCLI(route.sessionId)) {
+        if (route.shareOnly) { this.unshareTerminal(route.sessionId, route); await this.send(userid, '原终端的 Claude 已结束，共享已解除。'); return; }
+        route.mode = 'ai';
+      }
       const acceptsText = [...(this.questions?.values() || [])].some(e => e.route === route && (e.q.nativeText || (!e.q.nativeMenu && !e.q.fixedOptions)));
-      if ((!text.startsWith('/') || acceptsText && !['/stop','/aiquit','/retry','/list','/sel','/状态','/bridge'].includes(text.split(/\s/)[0])) && await this.answerQuestionText(userid, route, rawText)) return;
-      if (await this.bridgeCommand(userid, text)) return;
+      const command = text.split(/\s/)[0];
+      if ((!text.startsWith('/') || !route?.shareOnly && acceptsText && !['/stop','/aiquit','/retry','/list','/sel','/状态','/bridge','/取消共享'].includes(command)) && await this.answerQuestionText(userid, route, rawText, privateChat)) return;
+      if (route?.shareOnly && !['/list','/sel','/状态','/bridge','/retry','/new','/projects','/项目','/取消共享'].includes(command)) {
+        await this.say(route, '此共享会话仅可回答终端当前问题，不会发送新指令。等待问题出现，或发送 /retry；以 / 开头的文字请按卡片提示使用 /回答。'); return;
+      }
+      if (await this.bridgeCommand(userid, text, privateChat)) return;
+      if (route?.shareOnly && text !== '/状态') { await this.say(route, '共享会话不执行此命令，请使用 /状态、/retry 或 /取消共享。'); return; }
     } catch (error) { await this.send(userid, error.message); return; }
     let key = route?.key;
     if (text === '/stop') {
@@ -164,6 +221,7 @@ class WecomService {
     if (text.startsWith('/') && (!route || route.mode === 'ai')) { await this.send(userid, '未知桥接命令，请用 /help 查看帮助'); return; }
     if (!config.allowExecution) { await this.send(userid, '电脑端尚未开启“允许远程操作”，请在设置中开启'); return; }
     if (route?.busy) { await this.send(userid, '当前会话仍在处理上一条消息；没有重复执行。可发送 /状态 或 /stop'); return; }
+    if (!route && this.revokedShareFocus.has(userid)) { await this.send(userid, '原终端共享已解除。请用 /list、/sel 选择会话，或用 /new 明确新建；本次消息未执行。'); return; }
     if (!route) { try { route = await this.newRoute(userid); key = route.key; } catch (error) { await this.send(userid, error.message); return; } }
     route.busy = true; this.changed();
     try {
@@ -190,7 +248,7 @@ class WecomService {
     finally { route.busy = false; route.runId = ''; this.changed(); }
   }
   closed(sessionId) {
-    for (const [key, route] of this.routes) if (route.sessionId === sessionId) { this.routes.delete(key); route.unsubscribe?.(); clearTimeout(route.flushTimer); for (const approval of this.approvals.values()) if (approval.routeKey === key) approval.finish(false); this.closeCLI(sessionId); }
+    for (const [key, route] of this.routes) if (route.sessionId === sessionId) { if (route.shareOnly) { this.unshareTerminal(sessionId, route, false); continue; } this.routes.delete(key); route.unsubscribe?.(); clearTimeout(route.flushTimer); for (const approval of this.approvals.values()) if (approval.routeKey === key) approval.finish(false); this.closeCLI(sessionId); }
     this.changed();
   }
 }
