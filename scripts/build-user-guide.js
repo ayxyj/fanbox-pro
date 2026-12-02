@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs'), path = require('path');
 const { marked } = require('marked');
-const root = path.resolve(__dirname, '../docs/user-guide');
+const root = path.resolve(__dirname, '../doc');
 const summary = fs.readFileSync(path.join(root, 'SUMMARY.md'), 'utf8');
 const entries = [...summary.matchAll(/\* \[([^\]]+)\]\(([^)]+)\)/g)].map(([, title, file]) => ({ title, file }));
 let imageCount = 0;

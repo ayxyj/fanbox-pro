@@ -4,6 +4,7 @@
 
 * [fanbox-pro 用户指南](README.md)
 * [安装与快速开始](getting-started.md)
+* [使用介绍与上手博客](fanbox-pro-windows.md)
 * [文件浏览、搜索、预览与编辑](files.md)
 * [本地终端与 CLI](terminal.md)
 

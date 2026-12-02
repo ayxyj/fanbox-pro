@@ -2,7 +2,7 @@
 const fs=require('fs'), path=require('path'), assert=require('assert');
 const {spawn,execFileSync}=require('child_process');
 const workspace=path.resolve(__dirname,'..');
-const images=path.join(workspace,'docs/user-guide/assets');fs.mkdirSync(images,{recursive:true});
+const images=path.join(workspace,'doc/assets');fs.mkdirSync(images,{recursive:true});
 const scratch=path.join(workspace,'dist','test-data');fs.mkdirSync(scratch,{recursive:true});
 const root=fs.mkdtempSync(path.join(scratch,'appearance-'));
 const demo=path.join(root,'demo-project');fs.mkdirSync(path.join(demo,'src'),{recursive:true});fs.mkdirSync(path.join(demo,'docs'));fs.writeFileSync(path.join(demo,'README.md'),'# 示例项目\n\n这是用户指南的独立演示项目。\n');fs.writeFileSync(path.join(demo,'src','quicksort.py'),'def quicksort(items):\n    if len(items) < 2:\n        return items\n    pivot = items[0]\n    return quicksort([x for x in items[1:] if x < pivot]) + [pivot] + quicksort([x for x in items[1:] if x >= pivot])\n');fs.writeFileSync(path.join(demo,'index.html'),'<html><meta charset="utf-8"><body style="font:20px sans-serif;padding:36px;background:#f4f7fa"><h1>项目文档预览</h1><p>在 FanBox 中浏览、编辑、运行。</p><ul><li>本地文件</li><li>SSH 与 AI</li><li>企业微信远程协作</li></ul></body></html>');

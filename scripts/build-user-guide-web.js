@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('fs'),path=require('path');
 require('./build-user-guide');
-const source=path.resolve(__dirname,'../docs/user-guide');
+const source=path.resolve(__dirname,'../doc');
 const output=path.resolve(__dirname,'../dist/fanbox-pro-guide-web');
 fs.mkdirSync(output,{recursive:true});
 fs.copyFileSync(path.join(source,'index.html'),path.join(output,'index.html'));
