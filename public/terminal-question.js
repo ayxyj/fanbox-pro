@@ -10,6 +10,20 @@ function terminalIdle(lines,cursorY) {
  // Only known footer lines may follow an empty prompt; arbitrary output cannot.
  return lines.slice(row+1).every(l=>!l.trim()||/^\s*[─━]+\s*$/.test(l)||/(?:\?\s+for shortcuts|shift\+tab|(?:auto|plan|default|manual) mode|accept edits|bypass permissions)/i.test(l));
 }
+function claudePromptState(lines, bracketedPaste) {
+ if(!bracketedPaste)return 'unavailable';
+ const rule=line=>/^\s*[─━]{6,}\s*$/.test(line);
+ const footer=line=>/^\s*(?:[⏵▶⏸»]+\s+.*(?:shift\+tab|mode)|\?\s+for shortcuts)/i.test(line);
+ const bottom=lines.findLastIndex(rule);
+ if(lines.slice(Math.max(0,bottom-7)).some(line=>/(?:^|[·•(]\s*)esc(?:ape)?\s+to\s+(?:interrupt|stop)\b/i.test(line.trim())))return 'busy';
+ if(bottom<2||!lines.slice(bottom+1).some(footer))return 'unavailable';
+ const top=lines.slice(0,bottom).findLastIndex(rule);
+ if(top<0)return 'unavailable';
+ const rows=lines.slice(top+1,bottom);
+ const input=rows[0]?.match(/^\s*❯(?:\s+(.*)|$)/);
+ if(!input)return 'unavailable';
+ return input[1]?.trim()||rows.slice(1).some(line=>line.trim())?'draft':'empty';
+}
 function parseMenu(lines, fingerprint = JSON.stringify) {
  lines=lines.map(line=>line.replace(/^\s*│ ?/,'').replace(/\s*│\s*$/,''));
  let footer = lines.findLastIndex(l => /(?:enter.*(?:select|confirm|submit)|space.*(?:select|toggle)|esc.*(?:cancel|back|exit))/i.test(l));
@@ -92,5 +106,5 @@ function parseMenu(lines, fingerprint = JSON.stringify) {
  menu.fingerprint=fingerprint(menu);return menu;
 }
 
-if(typeof module!=='undefined')module.exports={parseMenu,customOption,terminalIdle};else Object.assign(root,{parseTerminalMenu:parseMenu,terminalCustomOption:customOption,terminalIdle});
+if(typeof module!=='undefined')module.exports={parseMenu,customOption,terminalIdle,claudePromptState};else Object.assign(root,{parseTerminalMenu:parseMenu,terminalCustomOption:customOption,terminalIdle,claudePromptState});
 })(typeof window==='undefined'?globalThis:window);

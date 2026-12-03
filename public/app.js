@@ -3837,7 +3837,8 @@ if (window.fanboxPty) {
       let menu=window.parseTerminalMenu(lines);
       if(!menu&&customContext&&cleanLines.some(l=>/(?:enter.*(?:submit|confirm|continue)|esc.*(?:cancel|back|exit))/i.test(l))&&cleanLines.some(l=>/^\s*[❯>›]\s*(?:(?:\d+[.)]\s*)?(?:type\s+(?:something|your\s+answer)\.{0,3})?)?$/i.test(l)))menu={kind:'input',question:customContext,options:[],selected:0,multi:false,footer:'Enter to submit'};
       // Only recognized question data crosses IPC; the full screen stays here.
-      window.fanboxPty.sendQuestion({id,requestId,menu,idle:!menu&&window.terminalIdle(lines,buffer.cursorY)});
+      const claudeState=menu||buffer.type!=='normal'?'unavailable':window.claudePromptState(lines,xterm.modes.bracketedPasteMode);
+      window.fanboxPty.sendQuestion({id,requestId,menu,idle:!menu&&window.terminalIdle(lines,buffer.cursorY),claudeState});
     }catch{window.fanboxPty.sendQuestion({id,requestId,error:true});}
   });
   window.fanboxPty.onData(({ id, data, generation }) => {

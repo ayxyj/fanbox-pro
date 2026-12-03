@@ -16,7 +16,7 @@ class WecomService {
   config() { return { botId: '', enabled: false, allowExecution: false, mode: 'ai', shell: 'cmd', cwd: os.homedir(), permission: 'confirm', notifications: { success: true, failure: true, progress: true }, users: [], ...this.store.data.im }; }
   state() {
     const { secret, recent, conversations, ...config } = this.config();
-    return { ...config, wakeVisible: this.wake?.config().visible === true, hasSecret: !!secret, lastReceivedAt: this.lastReceivedAt, lastSentAt: this.lastSentAt, pendingApprovals: this.approvals.size, healthEvents: this.healthEvents.slice(-20), status: this.status, error: this.lastError || '', pendingUsers: [...this.pendingUsers.values()], routes: [...this.routes.values()].filter(r => !r.attaching).map(r => ({ id: r.id, number: r.number, project: r.project, focused: this.focus.get(r.userid) === r.key, userid: r.userid, sessionId: r.sessionId, running: r.busy, mode: r.mode, shareOnly: !!r.shareOnly })) };
+    return { ...config, wakeVisible: this.wake?.config().visible === true, hasSecret: !!secret, lastReceivedAt: this.lastReceivedAt, lastSentAt: this.lastSentAt, pendingApprovals: this.approvals.size, healthEvents: this.healthEvents.slice(-20), status: this.status, error: this.lastError || '', pendingUsers: [...this.pendingUsers.values()], routes: [...this.routes.values()].filter(r => !r.attaching).map(r => ({ id: r.id, number: r.number, project: r.project, focused: this.focus.get(r.userid) === r.key, userid: r.userid, sessionId: r.sessionId, running: r.busy || (r.shareOnly && !!this.cliStatus?.(r.sessionId)?.pending), mode: r.mode, shareOnly: !!r.shareOnly })) };
   }
   health(message) { this.healthEvents.push({at:Date.now(),message}); if(this.healthEvents.length>20)this.healthEvents.shift(); }
   reconnect() {
@@ -93,11 +93,14 @@ class WecomService {
     const route = { id, key, number, userid, sessionId, project: path.basename(cwdKey) || '本地 Claude', mode: 'claude', generation: this.generation, shareOnly: true, attaching: true };
     this.routes.set(key, route);
     try {
-      const refresh = await attach(() => this.valid(route), () => this.unshareTerminal(sessionId, route));
+      const refresh = await attach(() => this.valid(route), () => {
+        const notify = this.valid(route) && !route.attaching;
+        if (this.unshareTerminal(sessionId, route) && notify) this.send(userid, '原终端的 Claude 已退出或更换，共享已解除。').catch(() => {});
+      });
       if (!this.valid(route)) throw Error('共享授权已撤销');
       route.attaching = false;
       this.focus.set(userid, key); this.revokedShareFocus.delete(userid); this.changed();
-      this.say(route, '电脑端已共享现有 Claude 终端。仅可回答可识别的当前问题；用 /状态 查看、/retry 重新读取、/取消共享 断开。不发送新任务或最终结果。').catch(() => {});
+      this.say(route, '电脑端已共享现有 Claude 终端。直接发送文字可接着聊。终端有问题时，请按卡片提示回答。用 /状态 查看进度、/retry 重试、/取消共享 断开。').catch(() => {});
       await refresh();
       if (!this.valid(route)) throw Error('共享已结束，请检查本机 Claude');
       return { userid, number };
@@ -203,11 +206,11 @@ class WecomService {
       const acceptsText = [...(this.questions?.values() || [])].some(e => e.route === route && (e.q.nativeText || (!e.q.nativeMenu && !e.q.fixedOptions)));
       const command = text.split(/\s/)[0];
       if ((!text.startsWith('/') || !route?.shareOnly && acceptsText && !['/stop','/aiquit','/retry','/list','/sel','/状态','/bridge','/取消共享'].includes(command)) && await this.answerQuestionText(userid, route, rawText, privateChat)) return;
-      if (route?.shareOnly && !['/list','/sel','/状态','/bridge','/retry','/new','/projects','/项目','/取消共享'].includes(command)) {
-        await this.say(route, '此共享会话仅可回答终端当前问题，不会发送新指令。等待问题出现，或发送 /retry；以 / 开头的文字请按卡片提示使用 /回答。'); return;
+      if (route?.shareOnly && text.startsWith('/') && !['/list','/sel','/状态','/bridge','/retry','/new','/projects','/项目','/取消共享'].includes(command)) {
+        await this.say(route, '此命令不适用于共享会话。请直接发送文字继续对话，或用 /bridge 查看桥接命令。以 / 开头的回答请按卡片提示使用 /回答。'); return;
       }
       if (await this.bridgeCommand(userid, text, privateChat)) return;
-      if (route?.shareOnly && text !== '/状态') { await this.say(route, '共享会话不执行此命令，请使用 /状态、/retry 或 /取消共享。'); return; }
+      if (route?.shareOnly && text.startsWith('/') && text !== '/状态') { await this.say(route, '请发送 /状态，命令后无需附带参数。'); return; }
     } catch (error) { await this.send(userid, error.message); return; }
     let key = route?.key;
     if (text === '/stop') {
@@ -220,7 +223,7 @@ class WecomService {
     if (text === '/状态') { await this.send(userid, route ? `终端：${route.sessionId || '创建中'}\n模式：${route.mode}\n状态：${route.mode !== 'ai' ? this.cliStatus(route.sessionId)?.text || '等待消息' : route.busy ? '处理中' : '等待消息'}` : '当前对话尚未创建终端'); return; }
     if (text.startsWith('/') && (!route || route.mode === 'ai')) { await this.send(userid, '未知桥接命令，请用 /help 查看帮助'); return; }
     if (!config.allowExecution) { await this.send(userid, '电脑端尚未开启“允许远程操作”，请在设置中开启'); return; }
-    if (route?.busy) { await this.send(userid, '当前会话仍在处理上一条消息；没有重复执行。可发送 /状态 或 /stop'); return; }
+    if (route?.busy) { await this.send(userid, route.shareOnly ? '当前会话正在提交上一条消息。可发送 /状态 查看。' : '当前会话仍在处理上一条消息；没有重复执行。可发送 /状态 或 /stop'); return; }
     if (!route && this.revokedShareFocus.has(userid)) { await this.send(userid, '原终端共享已解除。请用 /list、/sel 选择会话，或用 /new 明确新建；本次消息未执行。'); return; }
     if (!route) { try { route = await this.newRoute(userid); key = route.key; } catch (error) { await this.send(userid, error.message); return; } }
     route.busy = true; this.changed();

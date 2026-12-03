@@ -312,7 +312,7 @@ function installRemoteWorkspace({ app, ipcMain, dialog, safeStorage, getWindow, 
     checkManualShare(sessionId); im.shareOptions(sessionId, userid);
     const expected = await cli.manualTarget(sessionId);
     const generation = im.generation;
-    if (!await confirm('共享此 Claude 会话到企业微信', '接收账号：' + userid + '\n本地目录：' + expected.cwd + '\n\n共享后，可识别的终端问题与选项将发送给此账号，允许其回答当前问题。不会重启 Claude 或发送完整终端输出。')) return { cancelled: true };
+    if (!await confirm('共享此 Claude 会话到企业微信', '接收账号：' + userid + '\n本地目录：' + expected.cwd + '\n\n此账号可在企微私聊向该 Claude 发送消息、接收可读取的本轮回复并处理终端问题。Claude 继续使用当前上下文和权限设置。')) return { cancelled: true };
     if (im.generation !== generation) throw Error('企业微信配置已变化，请重新确认');
     checkManualShare(sessionId);
     return im.shareTerminal({ sessionId, userid, cwd: expected.cwd }, (authorized, ended) => cli.attachManual(sessionId, expected, { authorized: () => authorized() && !historySessions.has(sessionId), ended }));

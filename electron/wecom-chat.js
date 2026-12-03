@@ -111,7 +111,7 @@ module.exports = {
       const routes = this.ownRoutes(userid).sort((a, b) => a.number - b.number);
       const listing = routes.map(r => {
         const pending = r.busy || (r.mode !== 'ai' && this.cliStatus?.(r.sessionId)?.pending);
-        return `${r === route ? '▶ 当前' : '•'} #${r.number} ${r.project} · ${r.shareOnly ? 'Claude 共享（仅答题）' : r.mode === 'ai' ? 'AI' : r.mode} · ${pending ? '处理中' : '等待消息'}\n切换：/sel ${r.number}\nID: ${r.id}`;
+        return `${r === route ? '▶ 当前' : '•'} #${r.number} ${r.project} · ${r.shareOnly ? 'Claude 共享' : r.mode === 'ai' ? 'AI' : r.mode} · ${pending ? '处理中' : '等待消息'}\n切换：/sel ${r.number}\nID: ${r.id}`;
       }).join('\n\n');
       await this.send(userid, listing ? `会话列表（${routes.length} 个）\n\n${listing}\n\n发送 /sel 编号 或 /list 编号 切换，例如 /sel ${routes[0].number}。编号以列表中的 # 为准。` : '暂无终端会话，发送 /new 创建'); return true;
     }
@@ -120,7 +120,7 @@ module.exports = {
       const selected = this.ownRoutes(userid).find(r => /^\d+$/.test(arg) ? r.number === Number(arg) : r.id === arg || r.sessionId === arg);
       if (!selected || !arg) throw Error('会话不存在或不属于您，请用 /list 查看编号与 ID');
       if (selected.shareOnly && !privateChat) return true;
-      this.focus.set(userid, selected.key); this.revokedShareFocus.delete(userid); this.changed(); await this.say(selected, `已聚焦 #${selected.number} · ${selected.project}\n模式：${selected.shareOnly ? 'Claude 共享（仅答题）' : selected.mode === 'ai' ? 'AI' : selected.mode}\n${selected.shareOnly ? '只可回答当前问题，发送 /retry 重新读取。' : '后续消息将发送到这个会话。'}`); return true;
+      this.focus.set(userid, selected.key); this.revokedShareFocus.delete(userid); this.changed(); await this.say(selected, `已聚焦 #${selected.number} · ${selected.project}\n模式：${selected.shareOnly ? 'Claude 共享' : selected.mode === 'ai' ? 'AI' : selected.mode}\n后续消息将发送到这个会话。`); return true;
     }
     if (command === '/content') {
       if (!route) throw Error('尚未聚焦会话，请用 /new 或 /sel');

@@ -7,6 +7,7 @@ const { watchPermissionStatus } = require('./cli-permission-status');
 const { NativeInteraction } = require('./cli-native-interaction');
 const { isTerminalReply } = require('./terminal-protocol');
 const { uiCommand } = require('./cli-result-hook');
+const { openSharedTranscript } = require('./claude-shared-transcript');
 const { randomUUID } = require('crypto');
 const NAMES = ['claude', 'codex', 'codebuddy'];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -20,8 +21,8 @@ function commandFor(name) {
   throw Error(`未找到 ${name}，请先安装 CLI 并重启软件`);
 }
 class CLISessions {
-  constructor({ target, askNative = null, notify = async () => {}, inspect = inspectProcess, inspectManual = inspectShareableClaude, command = commandFor, wait = delay, resultChannel = createResultChannel, confirmTrust = async () => false, confirmPermission = async () => false, askQuestion = async () => null, sendFile = async () => { throw Error('附件通道不可用'); } }) {
-    Object.assign(this, { target, askNative, notify, inspect, inspectManual, command, wait, resultChannel, confirmTrust, confirmPermission, askQuestion, sendFile }); this.sessions = new Map(); this.locks = new Set();
+  constructor({ target, askNative = null, notify = async () => {}, inspect = inspectProcess, inspectManual = inspectShareableClaude, sharedTranscript = openSharedTranscript, command = commandFor, wait = delay, resultChannel = createResultChannel, confirmTrust = async () => false, confirmPermission = async () => false, askQuestion = async () => null, sendFile = async () => { throw Error('附件通道不可用'); } }) {
+    Object.assign(this, { target, askNative, notify, inspect, inspectManual, sharedTranscript, command, wait, resultChannel, confirmTrust, confirmPermission, askQuestion, sendFile }); this.sessions = new Map(); this.locks = new Set();
   }
   active(id) { return this.sessions.has(id); }
   async exclusive(id, fn) {
@@ -99,7 +100,8 @@ class CLISessions {
     if (t.pendingInput) throw Error('终端有未提交的输入，请先处理');
     const process = await this.inspectManual(t);
     if (!process) throw Error('未能确认当前终端只有一个正在运行的 Claude CLI，请在此终端先运行 claude');
-    if (this.target(id).identity !== t.identity || this.active(id)) throw Error('终端状态已变化，请重新选择');
+    const current = this.target(id);
+    if (current.identity !== t.identity || current.pendingInput || this.active(id)) throw Error('终端状态已变化，请重新选择');
     return { ...process, identity: t.identity, cwd: t.environment.cwd };
   }
   async attachManual(id, expected, { authorized, ended }) {
@@ -121,6 +123,7 @@ class CLISessions {
         if (current?.pid !== actual.pid || current.started !== actual.started) { ended(); return false; }
         return true;
       };
+      s.manual = { actual, live, validate };
       s.native = new NativeInteraction({
         name: s.name,
         target: { ...t, validateIdentity: live, validate },
@@ -151,6 +154,76 @@ class CLISessions {
         throw error;
       }
     });
+  }
+  async runManual(id, s, prompt) {
+    if (s.manualTurn) throw Error('Claude 仍在处理上一条消息，请等待回复或发送 /状态');
+    const { actual, live, validate } = s.manual;
+    const revision = s.native.revision;
+    const current = () => live() && s.native.revision === revision;
+    const t = this.target(id);
+    if (!await validate() || !current()) throw Error('Claude 会话已变化，消息未发送');
+    const transcript = await this.sharedTranscript(actual, prompt);
+    const screen = await t.readQuestion(s.native.customContext);
+    if (!current()) throw Error('终端已在本机操作，消息未发送');
+    if (screen.menu || s.native.current?.processing) {
+      s.native.refresh();
+      throw Error('终端正在等待回答，请处理当前问题或发送 /retry');
+    }
+    if (screen.claudeState !== 'empty' || this.target(id).pendingInput || (transcript?.status && transcript.status !== 'idle')) {
+      throw Error('Claude 尚未等待新消息或输入框中已有草稿，请在本机检查后重试');
+    }
+    s.native.invalidate();
+    t.input('\x1b[200~' + prompt + '\x1b[201~');
+    try {
+      // Re-read after the paste is painted and after checking the pinned PID.
+      await this.wait(120);
+      if (!current() || !await validate()) throw Error('Terminal changed');
+      const pasted = await t.readQuestion();
+      if (!current() || pasted.menu || pasted.claudeState !== 'draft') throw Error('Draft changed');
+    } catch {
+      throw Error('无法确认终端中的草稿，未发送回车。请在本机检查输入框');
+    }
+    const turn = { transcript, submittedAt: Date.now(), idleSince: 0 };
+    t.input('\r');
+    s.finalDelivery = null;
+    s.manualTurn = turn;
+    this.watchManualTurn(id, s, t, turn);
+    return { text: '已发送给原终端的 Claude。需要您确认或补充信息时，会在这里通知。' };
+  }
+  watchManualTurn(id, s, t, turn) {
+    const current = () => s.manual.live() && s.manualTurn === turn;
+    const tick = async () => {
+      try {
+        const screen = await t.readQuestion(s.native.customContext);
+        if (!current()) return;
+        if (screen.menu || screen.claudeState !== 'empty') { turn.idleSince = 0; return; }
+        const now = Date.now();
+        turn.idleSince ||= now;
+        if (now - turn.idleSince < 1000) return;
+        const result = await turn.transcript?.poll(turn.submittedAt);
+        if (!current()) return;
+        if (result?.status && result.status !== 'idle') { turn.idleSince = 0; return; }
+        const text = result?.matched && result.text.trim();
+        // Give Claude time to flush its log even when the composer is already
+        // visible. Without a match we cannot claim this turn produced a reply.
+        if (!text && now - turn.idleSince < 8000) return;
+        if (!await s.manual.validate() || !current()) return;
+        const confirmed = await t.readQuestion(s.native.customContext);
+        if (!current()) return;
+        if (confirmed.menu || confirmed.claudeState !== 'empty') { turn.idleSince = 0; return; }
+        s.manualTurn = null;
+        this.deliver(id, s, text || 'Claude 已可接收新消息，但企微未能确认本轮回复。请查看原终端。', { final: true });
+      } catch {
+        turn.idleSince = 0;
+      } finally {
+        if (current()) {
+          turn.timer = setTimeout(tick, 500);
+          turn.timer.unref?.();
+        }
+      }
+    };
+    turn.timer = setTimeout(tick, 500);
+    turn.timer.unref?.();
   }
   async requestTrust(id, s, directory) {
     const signal = s.trustController.signal;
@@ -192,7 +265,15 @@ class CLISessions {
     // Match only complete protocol responses; ordinary keys/pastes still cancel.
     if (isTerminalReply(text)) return;
     const s = this.sessions.get(id); if (!s) return;
-    if (s.shareOnly) { s.native.input(text); return; }
+    if (s.shareOnly) {
+      s.native.input(text);
+      if (s.manualTurn) {
+        clearTimeout(s.manualTurn.timer);
+        s.manualTurn = null;
+        this.deliver(id, s, '本机已接管 Claude，本轮企微回复跟踪已结束。');
+      }
+      return;
+    }
     if(/[\r\n]$/.test(text||'')&&!text.startsWith('\x1b[200~')&&!s.nativeMenu&&!s.permissions.size&&!s.trustPending){
       try{const command=uiCommand((this.target(id).pendingInput||'')+text);if(!s.pending||s.slashCommand){s.slashCommand=command;s.commandSubmitted=!!command;}}catch{}
     }
@@ -282,7 +363,10 @@ class CLISessions {
   async run(id, prompt) {
     return this.exclusive(id, async () => {
       const s = this.sessions.get(id); if (!s) throw Error('CLI 会话已退出');
-      if (s.shareOnly) throw Error('共享会话仅可回答当前问题，请在本机提交新任务');
+      if (typeof prompt !== 'string') throw Error('消息为空、过长或包含终端控制字符');
+      prompt = prompt.replace(/\r\n?/g, '\n');
+      if (!prompt.trim() || prompt.length > 16000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(prompt)) throw Error('消息为空、过长或包含终端控制字符');
+      if (s.shareOnly) return this.runManual(id, s, prompt);
       const t = this.target(id), state = await this.inspect(t);
       if (this.sessions.get(id) !== s || t.identity !== s.identity || state.name !== s.name) throw Error('CLI 未运行或已退出，消息未发送。请 /aiquit 返回 AI，或重新进入 CLI');
       if(s.pending&&s.channel.poll)await s.channel.poll();
@@ -293,9 +377,6 @@ class CLISessions {
       if (s.trustPending) throw Error('请先在企微信任卡片中选择“信任目录”或“不信任，退出”');
       if (t.pendingInput) throw Error('终端有未提交的本地输入，请先清空');
       if (s.pending) throw Error('CLI 正在处理上一条消息，请等待结果，或先 /stop 中断');
-      if (typeof prompt !== 'string') throw Error('消息为空、过长或包含终端控制字符');
-      prompt = prompt.replace(/\r\n?/g, '\n');
-      if (!prompt.trim() || prompt.length > 16000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(prompt)) throw Error('消息为空、过长或包含终端控制字符');
       s.slashCommand = uiCommand(prompt);
       this.beginTask(id,s); s.localInput=false;
       const taskId = s.taskId;
@@ -323,8 +404,18 @@ class CLISessions {
     s.progress.paused=!!s.nativeMenu || s.permissions.size>0;
     s.progressTimer=setInterval(()=>s.progress?.tick(),1000);s.progressTimer.unref?.();
   }
-  retryInteraction(id) { const s=this.sessions.get(id);if(s&&!s.pending&&!s.native?.current&&s.finalDelivery){const text=s.finalDelivery.text;return this.deliver(id,s,text,{final:true}).then(()=>{if(s.finalDelivery?.status==='failed')throw Error('最终回复重发失败，请检查企业微信连接后再 /retry');return '已重新发送上一轮最终回复。';});}const done=ok=>{if(!ok)throw Error(s?.native?.readError?'无法读取本机当前问题，请确认终端窗口正常运行后重试':'当前未识别到待确认的终端问题，请查看本机终端');return '已重新读取并转发本机当前问题，请查看新卡片。';};const result=s?.native?.retry();return result&&typeof result.then==='function'?result.then(done):done(result); }
-  status(id) { const s = this.sessions.get(id); if (s?.shareOnly) return { pending: false, text: s.native.current?.processing ? '正在核对终端并提交回答' : s.native.current ? '共享会话 · 等待回答' : '共享会话 · 未识别到待答问题（不跟踪任务完成）' }; return s ? { taskId: s.taskId, pending: s.pending, text: s.nativeMenu || s.permissions.size || s.trustPending ? '等待您确认或回答' : s.awaitingInput?'正在等待回答，当前问题尚未识别，可发送 /retry 重试':!s.pending ? s.finalDelivery?.status==='failed'?'任务已结束，但最终回复发送失败；可发送 /retry 重发':'本轮已结束或已请求中断' : s.errorNotified ? '服务异常，CLI 可能仍在重试' : s.progress?.current || '仍在处理，尚未收到最终结果' } : null; }
+  retryInteraction(id) { const s=this.sessions.get(id);if(s&&!s.pending&&!s.manualTurn&&!s.native?.current&&s.finalDelivery){const text=s.finalDelivery.text;return this.deliver(id,s,text,{final:true}).then(()=>{if(s.finalDelivery?.status==='failed')throw Error('最终回复重发失败，请检查企业微信连接后再 /retry');return '已重新发送上一轮最终回复。';});}const done=ok=>{if(!ok)throw Error(s?.native?.readError?'无法读取本机当前问题，请确认终端窗口正常运行后重试':'当前未识别到待确认的终端问题，请查看本机终端');return '已重新读取并转发本机当前问题，请查看新卡片。';};const result=s?.native?.retry();return result&&typeof result.then==='function'?result.then(done):done(result); }
+  status(id) {
+    const s = this.sessions.get(id);
+    if (s?.shareOnly) {
+      let text = 'Claude 终端已共享，可发送消息';
+      if (s.native.current) text = s.native.current.processing ? '正在核对终端并提交回答' : '共享会话 · 等待回答';
+      else if (s.manualTurn) text = '已发送消息，正在等待 Claude 回复';
+      else if (s.finalDelivery?.status === 'failed') text = '回复发送失败，可用 /retry 重发';
+      return { pending: !!s.manualTurn || !!s.native.current, text };
+    }
+    return s ? { taskId: s.taskId, pending: s.pending, text: s.nativeMenu || s.permissions.size || s.trustPending ? '等待您确认或回答' : s.awaitingInput?'正在等待回答，当前问题尚未识别，可发送 /retry 重试':!s.pending ? s.finalDelivery?.status==='failed'?'任务已结束，但最终回复发送失败；可发送 /retry 重发':'本轮已结束或已请求中断' : s.errorNotified ? '服务异常，CLI 可能仍在重试' : s.progress?.current || '仍在处理，尚未收到最终结果' } : null;
+  }
   stop(id) { if (this.sessions.get(id)?.shareOnly) throw Error('共享会话不能从企微停止 Claude'); this.userInput(id); const s = this.sessions.get(id); if (s) { s.slashCommand=null;s.commandSubmitted=false;s.awaitingInput=false;s.localSubmittedAt=null; s.pending = false; this.finishProgress(s); this.target(id).input('\x03'); } }
   async leave(id) {
     if (this.sessions.get(id)?.shareOnly) throw Error('共享会话不能从企微退出 Claude');
@@ -347,6 +438,6 @@ class CLISessions {
     });
   }
   resize(id, cols, rows) { this.sessions.get(id)?.native?.resize(cols,rows); }
-  close(id) { const s = this.sessions.get(id); if (!s) return; clearInterval(s.shareTimer); s.native?.close(); this.finishProgress(s); s.trustController?.abort(); this.cancelPermissions(s); s.unsubscribe?.(); s.channel?.close(); this.sessions.delete(id); }
+  close(id) { const s = this.sessions.get(id); if (!s) return; clearInterval(s.shareTimer); clearTimeout(s.manualTurn?.timer); s.native?.close(); this.finishProgress(s); s.trustController?.abort(); this.cancelPermissions(s); s.unsubscribe?.(); s.channel?.close(); this.sessions.delete(id); }
 }
 module.exports = { CLISessions, commandFor, inspectProcess };

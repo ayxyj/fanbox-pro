@@ -29,7 +29,11 @@ function createTerminalQuestions({getWindow,hasTerminal,timeout=5000}) {
    const win=getWindow(),entry=pending.get(data?.requestId);
    if(!win||sender!==win.webContents||!entry||entry.id!==data.id)return false;
    if(!hasTerminal(entry.id)||data.error)entry.finish(Error('终端已关闭或问题暂不可读取'));
-   else try{entry.finish(null,{menu:cleanQuestion(data.menu),idle:data.idle===true});}catch{entry.finish(Error('终端问题数据无效，未向终端输入'));}
+   else try{
+    const menu=cleanQuestion(data.menu);
+    const claudeState=!data.menu&&['empty','draft','busy'].includes(data.claudeState)?data.claudeState:'unavailable';
+    entry.finish(null,{menu,idle:data.idle===true,claudeState});
+   }catch{entry.finish(Error('终端问题数据无效，未向终端输入'));}
    return true;
   },
   close(){for(const entry of [...pending.values()])entry.finish(Error('终端窗口已关闭'));},
