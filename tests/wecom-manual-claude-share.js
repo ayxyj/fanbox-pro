@@ -151,6 +151,10 @@ async function checkLiveWindowsProcess() {
     await until(() => cards.length === 2);
     assert.deepEqual(writes, ['\x1b[B', '\r']);
     const second = [...im.questions.values()][0]; assert(second.q.nativeText);
+    await send('/unshare', 'owner', 'group');
+    await send('/unshare', 'other');
+    await send('/unshare extra');
+    assert(cli.active(terminalId), 'Unshare requires the owning account, a private chat and no arguments');
     for (const cmd of ['/stop','/aiquit','/permiss','/content','/claude']) await send(cmd);
     assert(im.questions.has(second.token), 'Blocked commands never become free-text replies');
     await send('不打断终端\r\n直接接着答');
@@ -228,7 +232,7 @@ async function checkLiveWindowsProcess() {
     assert(!cli.status(terminalId).pending);
     assert.match(messages.at(-1).text, /未能确认本轮回复/);
     await send('即将撤销的消息');
-    await send('/取消共享'); assert(!listener && !cli.active(terminalId));
+    await send('/unshare'); assert(!listener && !cli.active(terminalId));
     receive('撤销后不可发送的回复');
     assert(!messages.some(m => m.text.includes('撤销后不可发送的回复')));
     assert.equal(released, 0, 'Unsharing retains local history');

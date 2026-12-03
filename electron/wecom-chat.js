@@ -5,7 +5,7 @@ const HELP = `📱 Code Chat 桥接命令
 • /claude /codex /codebuddy — 进入对应 CLI，原样发送消息
 • /permiss — Claude 权限模式切换一次（Shift+Tab）
 • /retry — 重新发送当前 CLI 终端的待确认问题
-• /取消共享 — 解除手动共享的 Claude 会话，不退出原终端
+• /unshare — 解除手动共享的 Claude 会话，不退出原终端
 • /aiquit — 退出 CLI，恢复 AI 对话
 • /projects [页码] — 列出工作目录下的项目目录
 • /new [项目名] — 新建终端会话
@@ -54,9 +54,9 @@ module.exports = {
     const [command, ...parts] = text.split(/\s+/), arg = text.slice(command.length).trim();
     let route = this.focused(userid);
     const cliName = text.replace(/^\//, '');
-    if (command === '/取消共享') {
+    if (command === '/unshare') {
       if (!privateChat) return true;
-      if (arg || !route?.shareOnly) throw Error('请先用 /sel 聚焦手动共享的 Claude 会话，再发送 /取消共享');
+      if (arg || !route?.shareOnly) throw Error('请先用 /sel 聚焦手动共享的 Claude 会话，再发送 /unshare');
       this.unshareTerminal(route.sessionId, route);
       await this.send(userid, '企业微信共享已解除，电脑上的 Claude 和终端保持运行。'); return true;
     }

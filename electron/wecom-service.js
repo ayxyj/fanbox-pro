@@ -100,7 +100,7 @@ class WecomService {
       if (!this.valid(route)) throw Error('共享授权已撤销');
       route.attaching = false;
       this.focus.set(userid, key); this.revokedShareFocus.delete(userid); this.changed();
-      this.say(route, '电脑端已共享现有 Claude 终端。直接发送文字可接着聊。终端有问题时，请按卡片提示回答。用 /状态 查看进度、/retry 重试、/取消共享 断开。').catch(() => {});
+      this.say(route, '电脑端已共享现有 Claude 终端。直接发送文字可接着聊。终端有问题时，请按卡片提示回答。用 /状态 查看进度、/retry 重试、/unshare 断开。').catch(() => {});
       await refresh();
       if (!this.valid(route)) throw Error('共享已结束，请检查本机 Claude');
       return { userid, number };
@@ -204,12 +204,13 @@ class WecomService {
         route.mode = 'ai';
       }
       const acceptsText = [...(this.questions?.values() || [])].some(e => e.route === route && (e.q.nativeText || (!e.q.nativeMenu && !e.q.fixedOptions)));
-      const command = text.split(/\s/)[0];
-      if ((!text.startsWith('/') || !route?.shareOnly && acceptsText && !['/stop','/aiquit','/retry','/list','/sel','/状态','/bridge','/取消共享'].includes(command)) && await this.answerQuestionText(userid, route, rawText, privateChat)) return;
-      if (route?.shareOnly && text.startsWith('/') && !['/list','/sel','/状态','/bridge','/retry','/new','/projects','/项目','/取消共享'].includes(command)) {
+      const bridgeText = text.replace(/^\/取消共享(?=\s|$)/, '/unshare');
+      const command = bridgeText.split(/\s/)[0];
+      if ((!text.startsWith('/') || !route?.shareOnly && acceptsText && !['/stop','/aiquit','/retry','/list','/sel','/状态','/bridge','/unshare'].includes(command)) && await this.answerQuestionText(userid, route, rawText, privateChat)) return;
+      if (route?.shareOnly && text.startsWith('/') && !['/list','/sel','/状态','/bridge','/retry','/new','/projects','/项目','/unshare'].includes(command)) {
         await this.say(route, '此命令不适用于共享会话。请直接发送文字继续对话，或用 /bridge 查看桥接命令。以 / 开头的回答请按卡片提示使用 /回答。'); return;
       }
-      if (await this.bridgeCommand(userid, text, privateChat)) return;
+      if (await this.bridgeCommand(userid, bridgeText, privateChat)) return;
       if (route?.shareOnly && text.startsWith('/') && text !== '/状态') { await this.say(route, '请发送 /状态，命令后无需附带参数。'); return; }
     } catch (error) { await this.send(userid, error.message); return; }
     let key = route?.key;
