@@ -103,8 +103,21 @@
   fanboxRemote.on('im-settings', () => open().catch(e => alert(e.message)));
   fanboxRemote.on('im', event => { if (event.qr) { notice(event.qr.text); if (event.qr.status==='bound' && dialog) { dialog.querySelector('[data-code]').replaceChildren(); api('im-state').then(s=>{state=s; if(dialog){dialog.querySelector('[name=botId]').value=s.botId;dialog.querySelector('[name=enabled]').checked=s.enabled;accounts();}}); } } else { state=event; accounts(); } });
   fanboxRemote.on('im-create-terminal', async request => {
-    try { const session=await term.newTab(request.cwd, undefined, {shell:request.shell}); if(session.dead) throw Error('本地终端启动失败'); session.title='企微 · '+(request.project || request.userid); term.renderTabs(); await api('im-terminal-created',{token:request.token,sessionId:session.id}); window.remoteUI.openAI(session.id); }
-    catch(e){ await api('im-terminal-created',{token:request.token,error:e.message}).catch(()=>{}); }
+    let session;
+    try {
+      session = await term.openInDir(request.cwd, { shell: request.shell });
+      if (!session || session.dead) throw Error('本地终端启动失败');
+      session.title = '企微 · ' + (request.project || request.userid);
+      term.renderTabs();
+      await api('im-terminal-created', { token: request.token, sessionId: session.id });
+    } catch (error) {
+      await api('im-terminal-created', { token: request.token, error: error.message }).catch(() => {});
+      return;
+    }
+    if (term.active !== session.id || !window.remoteUI.close()) return;
+    if (term.maximized) term.toggleMax(false);
+    if (previewMaximized) togglePreviewMax(false);
+    await navigate(request.cwd);
   });
   api('im-state').then(value => { state ||= value; }).catch(()=>{});
 })();

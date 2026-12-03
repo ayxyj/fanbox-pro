@@ -33,6 +33,7 @@ app.whenReady().then(async () => {
           routes=[{sessionId:args.sessionId,shareOnly:true}];handlers.im({routes});return {ok:true,value:{number:5}};
         }
         if(action==='approval-reply'){resolveApproval(args.approved);return {ok:true};}
+        if(action==='im-terminal-created')return {ok:true};
         if(action==='im-unshare-terminal'){routes=[];handlers.im({routes});return {ok:true,value:{removed:true}};}
         throw Error(action);
       }};
@@ -104,6 +105,32 @@ app.whenReady().then(async () => {
       { action: 'approval-reply', args: { token: 'fixture-approval', approved: true } },
       { action: 'im-unshare-terminal', args: { sessionId: 'local' } },
     ]);
+    await evaluate(`(async()=>{
+      const panel=document.querySelector('.remote-workspace'), main=document.querySelector('#main-body');
+      const events=[];
+      panel.hidden=false;
+      main.classList.add('remote-page-open');
+      term.openInDir=async(cwd,{shell})=>{
+        events.push(['open',cwd,shell]);
+        if(cwd==='D:/broken')return {dead:true};
+        term.active='wechat';
+        return {id:'wechat'};
+      };
+      term.renderTabs=()=>{};
+      term.fitActive=()=>{};
+      term.maximized=true;
+      term.toggleMax=state=>{term.maximized=state;};
+      window.previewMaximized=false;
+      window.navigate=async cwd=>events.push(['browse',cwd]);
+      remoteUI.openAI=()=>{throw Error('A new WeCom terminal must open the file pane');};
+      await handlers['im-create-terminal']({token:'new',cwd:'D:/我的项目',project:'我的项目',shell:'powershell'});
+      check(panel.hidden&&!main.classList.contains('remote-page-open')&&!term.maximized,'File pane visible');
+      check(JSON.stringify(events)===JSON.stringify([['open','D:/我的项目','powershell'],['browse','D:/我的项目']]),'New terminal and browser use the same folder');
+      check(calls.at(-1).args.sessionId==='wechat','Bridge registered the terminal');
+      await handlers['im-create-terminal']({token:'failed',cwd:'D:/broken',shell:'cmd'});
+      check(calls.at(-1).args.error==='本地终端启动失败'&&events.length===3,'Failed terminal does not navigate');
+    })()`);
     console.log('PASS Windows terminal context menu, explicit account choice, cancel confirmation, share and unshare, SSH exclusion');
+    console.log('PASS WeCom terminal opens project folder without opening the AI panel');
   } finally { win.destroy(); app.quit(); }
 }).catch(error => { console.error(error); app.exit(1); });

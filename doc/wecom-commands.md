@@ -21,7 +21,7 @@
 | `/help` | 内置 AI 模式下查看帮助 |
 | `/bridge` | CLI 模式下查看桥接帮助，避免与 CLI 自己的 `/help` 冲突 |
 
-`/new` 是创建会话，不是创建文件夹。例如工作目录为 `D:\code`，`/new demo` 对应 `D:\code\demo`。
+`/new` 为已有目录创建会话。例如工作目录为 `D:\code`，`/new demo` 会在 `D:\code\demo` 打开终端，FanBox 左侧文件区同时显示该目录。
 
 ## 多会话如何续聊
 
