@@ -52,23 +52,39 @@
     const sheet = picker = document.createElement('dialog');
     sheet.className = 'remote-dialog';
     sheet.setAttribute('aria-labelledby', 'im-share-title');
-    sheet.innerHTML = '<header><h2 id="im-share-title">共享此 Claude 会话到企业微信</h2></header><section class="dialog-content"><form class="remote-form"><p class="full" data-project></p><label class="full">选择一个已绑定的企微账号<select name="userid" required autofocus></select></label><p class="full">此账号可在企微私聊续聊当前 Claude、接收本轮可读取的回复并回答终端问题。可随时解除共享。</p><p class="full dialog-error" role="status"></p><div class="remote-actions full"><button type="button" data-cancel>取消</button><button type="submit">继续</button></div></form></section>';
+    sheet.innerHTML = `<header><h2 id="im-share-title">共享 Claude 会话</h2>${fanboxUI.closeButton('data-dismiss')}</header>
+      <form class="remote-form"><p class="remote-target full" data-project></p>
+        <label class="full">接收账号<select name="userid" required autofocus></select></label>
+        <p class="full dialog-error" role="status"></p>
+        <footer class="remote-actions full"><button type="button" data-cancel>取消</button><button type="submit">继续</button></footer>
+      </form>`;
     const form = sheet.querySelector('form'), choose = form.elements.userid;
+    const errorMessage = form.querySelector('.dialog-error');
+    const controls = [choose, ...sheet.querySelectorAll('button')];
+    let submitting = false;
     sheet.querySelector('[data-project]').textContent = '本地目录：' + cwd;
     choose.add(new Option('请选择接收账号', '', true, true));
     for (const user of users) choose.add(new Option(user, user));
-    sheet.querySelector('[data-cancel]').onclick = () => sheet.close();
+    for (const control of sheet.querySelectorAll('[data-cancel],[data-dismiss]')) control.onclick = () => sheet.close();
+    sheet.addEventListener('cancel', event => { if (submitting) event.preventDefault(); });
     sheet.addEventListener('close', () => { sheet.remove(); picker = null; }, { once: true });
     form.onsubmit = async event => {
       event.preventDefault();
-      const submit = form.querySelector('[type=submit]'); submit.disabled = true;
+      if (submitting || !choose.value) return;
+      submitting = true;
+      for (const control of controls) control.disabled = true;
+      errorMessage.textContent = '';
       try {
         const result = await api('im-share-terminal', { sessionId: session.id, userid: choose.value });
         if (result.cancelled) return;
         sheet.close();
         toast('已共享到企业微信会话 #' + result.number + '，可发送 /list 查看');
-      } catch (error) { sheet.querySelector('.dialog-error').textContent = error.message; }
-      finally { submit.disabled = false; }
+      } catch (error) { errorMessage.textContent = error.message; }
+      finally {
+        submitting = false;
+        for (const control of controls) control.disabled = false;
+        if (sheet.open) choose.focus();
+      }
     };
     document.body.append(sheet);
     sheet.showModal();

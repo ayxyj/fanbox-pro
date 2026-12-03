@@ -1,7 +1,7 @@
 'use strict';
 const { Terminal } = require('@xterm/headless');
 const { createHash } = require('crypto');
-const customOption = label => /^(?:Type something|Other|Custom answer|Chat about this|输入|自定义)/i.test(label.replace(/^(?:\[[ x]\]|[☐☑☒✓✔])\s*/i,''));
+const { parseMenu: parseTerminalMenu, customOption, inlineEditor } = require('../public/terminal-question');
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const { isTerminalReply: reply } = require('./terminal-protocol');
 const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
@@ -15,7 +15,7 @@ const compatibleResume = (oldMenu,newMenu) => {
  return new Set(oldKeys).size===oldKeys.length&&oldKeys.some(k=>newKeys.filter(next=>next===k).length===1);
 };
 const menuKey = menu => menu && hash({kind:menu.kind,question:menu.question,options:menu.options.map(o=>menu.kind==='resume'?sessionKey(o):o.label.replace(/^(?:\[[ x]\]|[☐☑☒✓✔])\s*/i,''))});
-function parseMenu(lines){return require('../public/terminal-question').parseMenu(lines,hash);}
+function parseMenu(lines){return parseTerminalMenu(lines,hash);}
 class NativeInteraction {
  constructor({target,ask,name='claude',notify=()=>{},onMenu=()=>{},onDismiss=()=>{},onIdle=()=>{},acceptMenu=()=>true,settle=400,keyDelay=100,ackTimeout=3000,confirmDelay=200}){
   Object.assign(this,{target,ask,name,notify,onMenu,onDismiss,onIdle,acceptMenu,settle,keyDelay,ackTimeout,confirmDelay});this.revision=0;this.closed=false;this.lastFingerprint=null;this.followUpUntil=0;
@@ -71,6 +71,7 @@ class NativeInteraction {
    this.onDismiss();this.invalidate();this.lastFingerprint=null;if(idle)this.onIdle();return;
   }
   this.onMenu(menu);
+  if(menu.draft){this.invalidate();return;}
   // Repainting or moving the visible rows does not introduce the next question.
   // Keep one live card; apply() still validates the latest screen before typing.
   if(this.current){if(compatibleResume(this.current.menu,menu))return;if(menuKey(this.current.menu)===menuKey(menu)){this.current.menu=menu;return;}this.invalidate();}
@@ -92,10 +93,15 @@ class NativeInteraction {
   if(entry.menu.kind==='resume')return this.applyResume(entry,answer);
   entry.processing=true;
   const revision=this.revision,menu=entry.menu,key=menuKey(menu),steps=[];
-  let submitted=false,confirmedIdle=false;
+  let submitted=false,confirmedIdle=false,openedEditor=false;
   const live=()=>!this.closed&&!entry.controller.signal.aborted&&this.current===entry&&revision===this.revision&&this.target.validateIdentity?.()!==false;
   const flush=()=>this.target.readQuestion?this.readQuestion():new Promise(resolve=>this.screen.write('',resolve));
   const waitFor=async test=>{const end=Date.now()+this.ackTimeout;do{if(!live())return false;await flush();if(test(this.menu()))return true;await delay(this.keyDelay);}while(Date.now()<end);return false;};
+  const editorAt=(next,index)=>next?.kind==='input'&&inlineEditor(next.footer)&&next.selected===index&&
+   customOption(menu.options[index]?.label||'')&&menuKey({...next,kind:menu.kind})===key;
+  const focusedAt=(next,index)=>next?.selected===index&&(menuKey(next)===key||editorAt(next,index));
+  const inlineText=menu.kind==='input'&&inlineEditor(menu.footer);
+  const hasDraft=actual=>menuKey(actual)===key&&actual.selected===menu.selected&&actual.draft===true;
   let navigation=false;
   if(answer.cancel){steps.push({key:'\x1b'});this.customContext=null;}
   else if(menu.kind==='input'&&typeof answer.text==='string'){const text=answer.text.replace(/\r\n?/g,'\n');if(!text.trim()||text.length>4000||/[\x00-\x08\x0b-\x1f\x7f]/.test(text))throw Error('Invalid answer');steps.push({key:'\x1b[200~'+text+'\x1b[201~'},{key:'\r'});}
@@ -118,16 +124,32 @@ class NativeInteraction {
    await flush();if(!live()||this.menu()?.fingerprint!==menu.fingerprint)throw Error('Menu changed');
    for(const step of steps){
     if(!live())return;
-    if(step.key==='\r' && step.selected!==undefined && !await waitFor(m=>menuKey(m)===key&&m.selected===step.selected))throw Error('Focus not acknowledged');
+    if(step.key==='\r' && step.selected!==undefined && !await waitFor(m=>focusedAt(m,step.selected)))throw Error('Focus not acknowledged');
+    const submittingInlineText=step.key==='\r'&&inlineText;
+    if(submittingInlineText&&!await waitFor(hasDraft))throw Error('Text draft not acknowledged');
     if(step.key==='\r' && this.target.validate && !await this.target.validate())throw Error('Terminal changed');
-    if(step.key==='\r' && step.selected!==undefined){await flush();const actual=this.menu();if(menuKey(actual)!==key||actual.selected!==step.selected)throw Error('Menu changed before confirmation');if(step.desired&&actual.options.some((o,i)=>!!o.checked!==step.desired.has(i)))throw Error('Selection changed before confirmation');}
+    if(step.key==='\r' && step.selected!==undefined){
+     await flush(); if(!live())return;
+     const actual=this.menu();
+     if(!focusedAt(actual,step.selected))throw Error('Menu changed before confirmation');
+     // Claude's built-in editor opens as soon as it receives focus. Enter
+     // here would submit an empty answer and can dismiss the entire question.
+     if(editorAt(actual,step.selected)){openedEditor=true;break;}
+     if(step.desired&&actual.options.some((o,i)=>!!o.checked!==step.desired.has(i)))throw Error('Selection changed before confirmation');
+    }
+    if(submittingInlineText){
+     await flush();
+     if(!hasDraft(this.menu()))throw Error('Text editor changed before confirmation');
+    }
+    if(step.checked!==undefined && this.menu()?.kind==='input')throw Error('Text editor requires a text answer');
     if(!live())return;
     this.target.input(step.key);
     if(step.key==='\r'||step.key==='\x1b')submitted=true;
     await delay(this.keyDelay);
-    if(step.selected!==undefined && step.key!=='\r' && !await waitFor(m=>menuKey(m)===key&&m.selected===step.selected))throw Error('Navigation not acknowledged');
+    if(step.selected!==undefined && step.key!=='\r' && !await waitFor(m=>focusedAt(m,step.selected)))throw Error('Navigation not acknowledged');
     if(step.checked!==undefined && !await waitFor(m=>menuKey(m)===key&&!!m.options[step.checked].checked===step.value))throw Error('Toggle not acknowledged');
    }
+   if(openedEditor)return;
    // A clear-screen repaint is not an acknowledgement: the original menu may
    // return on the following chunk. Require a sustained transition first.
    let differentSince=0,idleSince=0;
@@ -141,7 +163,7 @@ class NativeInteraction {
     return now-differentSince>=this.confirmDelay;
    });
    if(!live())return;
-   this.notify(changed?(navigation?'终端列表已更新，请查看新选项。':answer.cancel?'终端已离开原问题，取消已生效。':'已确认终端离开原问题，选择已生效。'):'已发送按键，但终端仍停留在原问题，尚未确认生效。请发送 /retry 重试，或在本机处理。');
+   this.notify(changed?(navigation?'终端列表已更新，请查看新选项。':answer.cancel?'终端已离开原问题，取消已生效。':menu.kind==='input'?'文字回答已提交，终端已离开原问题。':'已确认终端离开原问题，选择已生效。'):'已发送按键，但终端仍停留在原问题，尚未确认生效。请发送 /retry 重试，或在本机处理。');
   }catch{if(live())this.notify('终端尚未确认选择生效，已停止继续输入。请发送 /retry 重试，或在本机处理。');}
   finally{
    if(this.current===entry){
@@ -150,7 +172,7 @@ class NativeInteraction {
     this.invalidate();this.lastFingerprint=confirmedIdle?null:menu.fingerprint;
     // The next screen may be stable already. Keep looking briefly even if
     // the first renderer read fails, is blank, or still shows the old menu.
-    if(submitted)this.followUpUntil=Date.now()+QUESTION_HANDOFF_TIMEOUT;
+    if(submitted||openedEditor)this.followUpUntil=Date.now()+QUESTION_HANDOFF_TIMEOUT;
     this.refresh();
    }
   }

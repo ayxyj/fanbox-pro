@@ -6,6 +6,7 @@ window.fanboxUI = Object.freeze({
       const previous = document.activeElement;
       const dialog = document.createElement('dialog');
       dialog.className = 'remote-dialog ui-confirm';
+      dialog.setAttribute('aria-label', title);
       dialog.innerHTML = `<header><span class="ui-confirm-icon" aria-hidden="true">${danger ? '!' : '⌘'}</span><h2></h2>${window.fanboxUI.closeButton()}</header><section class="ui-confirm-body"><p class="ui-confirm-description"></p><dl class="ui-confirm-facts"></dl><div class="ui-confirm-command"><span>待执行的内容</span><pre tabindex="0"><code></code></pre></div><p class="ui-confirm-note"></p></section><footer><button data-cancel autofocus>取消</button><button data-approve class="${danger ? 'ui-confirm-danger' : 'ui-primary'}"></button></footer>`;
       dialog.querySelector('h2').textContent = title;
       dialog.querySelector('.ui-confirm-description').textContent = description;

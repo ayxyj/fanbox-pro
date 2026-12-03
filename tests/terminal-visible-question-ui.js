@@ -26,6 +26,8 @@ async function evaluate(expression){const id=++seq;const message=await new Promi
   s.output.receive('\\r\\nesc to interrupt');const stillWorking=await fanboxPty.question(s.id);check(!stillWorking.idle,'active interrupt footer cannot release a task');
   s.output.receive('\\x1b[2J\\x1b[H❯ \\r\\nEnter to submit · Esc to cancel');const custom=await fanboxPty.question(s.id,'Unified 行参数方案怎么定？');check(custom.menu?.kind==='input'&&custom.menu.question.includes('Unified'),'recognized custom-answer step preserves its question');
   s.output.receive('\\x1b[2J\\x1b[HUnified 行参数方案怎么定？\\r\\n  1. 方案一\\r\\n  2. 方案二\\r\\n  3. 保持现状\\r\\n❯ 4. \\r\\n  5. Chat about this\\r\\nEnter to submit · Esc to cancel');const inline=await fanboxPty.question(s.id,'Unified 行参数方案怎么定？');check(inline.menu?.kind==='input','inline numbered custom-answer step');
+  s.output.receive('\\x1b[2J\\x1b[H──────────────\\r\\n☐ 标题\\r\\n标题用什么？\\r\\n  1. 固定标题\\r\\n  2. Other (预设选项)\\r\\n❯ 3. 尚未发送的本机草稿\\r\\n──────────────\\r\\n  4. Chat about this\\r\\nEnter to select · ↑/↓ to navigate · ctrl+g to edit in Notepad · Esc\\r\\nto cancel');
+  const editor=await fanboxPty.question(s.id);check(editor.menu?.kind==='input'&&editor.menu.selected===2,'Claude editor identified without pressing Enter, even with wrapped footer');check(!JSON.stringify(editor).includes('尚未发送的本机草稿'),'editor draft stays in renderer');
   term.closeTab(s.id);let closed=false;try{await fanboxPty.question(s.id);}catch{closed=true;}check(closed,'closed session rejects reads');
   return {options:first.menu.options.length,focus:updated.menu.selected,historyPrivate:true,currentScreen:true,customText:true,closed:true};
  })()`);console.log('PASS actual renderer -> question-only IPC:',JSON.stringify(result));

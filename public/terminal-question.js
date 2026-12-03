@@ -1,6 +1,7 @@
 'use strict';
 (function(root){
-const customOption = label => /^(?:Type something|Other|Custom answer|Chat about this|输入|自定义)/i.test(label.replace(/^(?:\[[ x]\]|[☐☑☒✓✔])\s*/i,''));
+const customOption = label => /^(?:Type something[.!]?|Other|Custom answer|输入|自定义)$/i.test(label.replace(/^(?:\[[ x]\]|[☐☑☒✓✔])\s*/i,'').trim());
+const inlineEditor = help => /enter\s+to\s+(?:select|submit)/i.test(help) && /ctrl\+g\s+to\s+edit/i.test(help) && /esc\s+to\s+cancel/i.test(help);
 function terminalIdle(lines,cursorY) {
  if(lines.some(l=>/esc(?:ape)?\s+(?:to\s+)?(?:interrupt|stop)/i.test(l)))return false;
  const prompt=l=>/^\s*[❯>›]\s*$/.test(l||'');
@@ -26,18 +27,30 @@ function claudePromptState(lines, bracketedPaste) {
 }
 function parseMenu(lines, fingerprint = JSON.stringify) {
  lines=lines.map(line=>line.replace(/^\s*│ ?/,'').replace(/\s*│\s*$/,''));
- let footer = lines.findLastIndex(l => /(?:enter.*(?:select|confirm|submit)|space.*(?:select|toggle)|esc.*(?:cancel|back|exit))/i.test(l));
+ const last=lines.findLastIndex(line=>line.trim());
+ const knownFoot=line=>/^\s*(?:[─━┌┐└┘╭╮╰╯]+)?\s*$/.test(line)||/(?:\?\s+for shortcuts|shift\+tab|(?:auto|plan|default|manual) mode|accept edits|bypass permissions)/i.test(line);
+ const helpEnd=lines.slice(0,last+1).findLastIndex(line=>!knownFoot(line));
+ const inlineStart=lines.slice(Math.max(0,helpEnd-3),helpEnd+1).findLastIndex(line=>/^\s*enter\s+to\s+(?:select|submit)\b/i.test(line));
+ const candidate=inlineStart<0?-1:Math.max(0,helpEnd-3)+inlineStart;
+ const inlineHelp=candidate<0?'':lines.slice(candidate,helpEnd+1).join(' ');
+ const hasInlineEditor=inlineEditor(inlineHelp);
+ let footer = hasInlineEditor ? candidate : lines.findLastIndex(l => /(?:enter.*(?:select|confirm|submit)|space.*(?:select|toggle)|esc.*(?:cancel|back|exit))/i.test(l));
  // The workspace trust dialog has no keyboard-help footer in some Claude versions.
  if (footer < 0 && lines.some(l=>/Quick safety check:|Do you trust (?:the files in )?this folder/i.test(l)) && lines.some(l=>/Yes, I trust this folder/i.test(l)) && lines.some(l=>/No, exit/i.test(l))) footer=lines.findLastIndex(l=>l.trim())+1;
  if (footer < 0) return null;
- const tail = lines.slice(footer + 1).filter(line=>!/^\s*[─━┌┐└┘╭╮╰╯]+\s*$/.test(line)&&!/(?:\?\s+for shortcuts|shift\+tab|(?:auto|plan|default|manual) mode|accept edits|bypass permissions)/i.test(line)).join('').trim();
+ const tail = lines.slice((hasInlineEditor?helpEnd:footer) + 1).filter(line=>!knownFoot(line)).join('').trim();
  if (tail) return null;
  const body=lines.slice(0,footer), resume=body.some(l=>/(?:Resume|Continue|Search).*session|Select a conversation/i.test(l));
+ const help=hasInlineEditor?inlineHelp:lines.slice(Math.max(0,footer-2),footer+1).join(' '), inline=!resume&&hasInlineEditor;
  let options=[];let selected=-1,contextStart=0,optionsEnd=body.length;
  for(let row=0;row<body.length;row++){
   const line=body[row];
-  const numbered=line.match(/^\s*([❯>›])?\s*(\d+)[.)]\s+(.*\S)\s*$/);
-  if(numbered){if(numbered[1])selected=options.length;options.push({label:numbered[3],row,number:Number(numbered[2]),checked:/^(?:[☑☒✓✔]|\[x\])/i.test(numbered[3])});}
+  const numbered=line.match(/^\s*([❯>›])?\s*(\d+)[.)](?:\s+(.*))?$/);
+  if(!numbered)continue;
+  const editing=inline&&!!numbered[1];
+  const label=editing?'Type something.':numbered[3]?.trim();
+  if(label)options.push({label,row,number:Number(numbered[2]),checked:/^(?:[☑☒✓✔]|\[x\])/i.test(label),
+   ...(editing?{draft:!!numbered[3]?.trim()&&!/^Type something[.!]?$/i.test(numbered[3].trim())}:{})});
  }
  // Only recognize a numbered menu with a real focused item and contiguous numbering.
  if(options.length){
@@ -54,7 +67,7 @@ function parseMenu(lines, fingerprint = JSON.stringify) {
    while(optionsEnd>options.at(-1).row+1&&body[optionsEnd-1].trim())optionsEnd--;
   }
   if(selected<0 || options.some((o,i)=>i&&o.number!==options[i-1].number+1))return null;
-  options.forEach((o,i)=>{o.description=body.slice(o.row+1,options[i+1]?.row??optionsEnd).filter(l=>!/^\s*[─━]+\s*$/.test(l)).join(' ').trim().slice(0,800);});
+  options.forEach((o,i)=>{o.description=inline&&i===selected?'':body.slice(o.row+1,options[i+1]?.row??optionsEnd).filter(l=>!/^\s*[─━]+\s*$/.test(l)).join(' ').trim().slice(0,800);});
  }else if(body.some(l=>/^\s*[❯>›]?\s*(?:\[[ x]\]|[☐☑☒])\s+\S/i.test(l))){
   for(let row=0;row<body.length;row++){
    const match=body[row].match(/^\s*([❯>›])?\s*(\[[ x]\]|[☐☑☒])\s+(.+\S|\S)\s*$/i);
@@ -99,12 +112,16 @@ function parseMenu(lines, fingerprint = JSON.stringify) {
  }else return null;
  if((!options.length&&!resume)||options.length>100)return null;
  const first=options[0]?.row ?? body.length;
+ const divider=body.slice(contextStart,first).findLastIndex(l=>/^\s*[─━]+\s*$/.test(l));
+ if(divider>=0&&body.slice(contextStart+divider+1,first).some(l=>/^\s*[☐☑✔]/.test(l)))contextStart+=divider+1;
  const context=body.slice(Math.max(contextStart,first-12),first).filter(l=>l.trim()&&!/^\s*[─━╭╮╰╯│]+\s*$/.test(l)).map(l=>l.replace(/((?:API[_ ]?KEY|TOKEN|SECRET|PASSWORD)\s*[:=]).*/ig,'$1 [已隐藏]')).join('\n').trim().slice(-3000);
  if(!context)return null;
- const help=lines.slice(Math.max(0,footer-2),footer+1).join(' '),multi=options.some(o=>/^\s*[❯>›]?\s*(?:\d+[.)]\s*)?(?:\[[ x]\]|[☐☑☒])\s+\S/i.test(body[o.row]))||/space.*(?:select|toggle)|select.*space/i.test(help);
- const menu={kind:resume?'resume':multi?'multi':options.length===1&&customOption(options[selected]?.label||'')&&/enter.*submit/i.test(help)?'input':'choice',question:context,options,selected,footer:help,multi};
+ const multi=options.some(o=>/^\s*[❯>›]?\s*(?:\d+[.)]\s*)?(?:\[[ x]\]|[☐☑☒])\s+\S/i.test(body[o.row]))||/space.*(?:select|toggle)|select.*space/i.test(help);
+ const input=inline||(options.length===1&&customOption(options[selected]?.label||'')&&/enter.*submit/i.test(help));
+ const menu={kind:resume?'resume':input?'input':multi?'multi':'choice',question:context,options,selected,footer:help,multi:!input&&multi};
+ if(inline)menu.draft=options[selected]?.draft===true;
  menu.fingerprint=fingerprint(menu);return menu;
 }
 
-if(typeof module!=='undefined')module.exports={parseMenu,customOption,terminalIdle,claudePromptState};else Object.assign(root,{parseTerminalMenu:parseMenu,terminalCustomOption:customOption,terminalIdle,claudePromptState});
+if(typeof module!=='undefined')module.exports={parseMenu,customOption,inlineEditor,terminalIdle,claudePromptState};else Object.assign(root,{parseTerminalMenu:parseMenu,terminalCustomOption:customOption,terminalIdle,claudePromptState});
 })(typeof window==='undefined'?globalThis:window);

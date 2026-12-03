@@ -8,7 +8,7 @@ function cleanQuestion(menu) {
   return {label:o.label,description:o.description,checked:o.checked,row:o.row,...(Number.isSafeInteger(o.number)?{number:o.number}:{})};
  });
  if(options.length?(menu.selected<0||menu.selected>=options.length):!(['input','resume'].includes(menu.kind)&&menu.selected>=-1&&menu.selected<=0))throw Error('选项焦点无效');
- return {kind:menu.kind,question:menu.question,footer:menu.footer,options,selected:menu.selected,multi:menu.multi};
+ return {kind:menu.kind,question:menu.question,footer:menu.footer,options,selected:menu.selected,multi:menu.multi,...(menu.kind==='input'&&typeof menu.draft==='boolean'?{draft:menu.draft}:{})};
 }
 function createTerminalQuestions({getWindow,hasTerminal,timeout=5000}) {
  const pending=new Map();

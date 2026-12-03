@@ -87,13 +87,19 @@
     const controller = new AbortController(); approvalDialogs.set(request.token, controller);
     const env = request.environment || {};
     try {
-      const approved = await window.fanboxUI.confirm({
-        title: request.message, description: '请核对目标和内容，本次授权仅用于下方操作。',
+      const details = request.kind === 'share_claude' ? {
+        facts: [['接收账号', request.userid], ['本地目录', request.cwd]],
+        description: '此账号可在企业微信私聊中继续当前 Claude 会话，接收本轮可读取的回复，并回答终端问题。',
+        note: '共享沿用当前 Claude 的权限设置，可从终端右键菜单解除。',
+        approveLabel: '确认共享',
+      } : {
+        description: '请核对目标和内容，本次授权仅用于下方操作。',
         command: request.command,
         facts: [['目标', env.host], ['系统 / Shell', [env.os, env.shell].filter(Boolean).join(' / ')], ['执行位置', '当前终端所在目录（继承终端状态）'], ...(request.kind === 'terminal_input' ? [['当前前台程序 / 目标', request.expectedEnvironment || '未说明，请核对终端']] : [])],
         note: request.kind === 'terminal_input' ? '允许后将直接输入当前终端，请确认当前前台程序。' : '允许后将在当前终端执行，请确认已回到 Shell 提示符且没有未提交的输入。',
-        approveLabel: '仅允许本次', signal: controller.signal
-      });
+        approveLabel: '仅允许本次',
+      };
+      const approved = await window.fanboxUI.confirm({ title: request.message, ...details, signal: controller.signal });
       if (!controller.signal.aborted) await api('approval-reply', { token: request.token, approved });
     } catch (error) { notify(error.message, true); }
     finally { approvalDialogs.delete(request.token); }

@@ -1,11 +1,22 @@
 'use strict';
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
+const path = require('node:path');
 const assert = require('node:assert/strict');
+app.disableHardwareAcceleration();
 app.whenReady().then(async () => {
-  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, offscreen: true } });
+  win.webContents.on('console-message', details => {
+    if (details.level === 'error') console.error(details.message);
+  });
+  const evaluate = async source => {
+    const result = await win.webContents.executeJavaScript(`(async()=>{try{return {value:await eval(${JSON.stringify(source)})}}catch(e){return {error:e.stack||String(e)}}})()`);
+    if (result.error) throw Error(result.error);
+    return result.value;
+  };
   try {
-    await win.loadURL('data:text/html;charset=utf-8,<div id="terminal">Terminal</div><div id="ssh">SSH</div>');
+    await win.loadURL('data:text/html;charset=utf-8,<div id="main-body"><div id="terminal">Terminal</div><div id="ssh">SSH</div><div id="term-tabs"></div></div><aside id="sidebar"><div id="gs-nav-section"></div></aside>');
+    for (const f of ['public/style.css', 'public/remote-workspace.css', 'public/dialog-ui.css']) await win.webContents.insertCSS(fs.readFileSync(f, 'utf8'));
     await win.webContents.executeJavaScript(`
       window.calls=[]; window.notices=[]; window.handlers={}; window.routes=[];
       window.fanboxEnv={platform:'win32'}; window.remoteUI={}; window.toast=text=>notices.push(text);
@@ -14,43 +25,83 @@ app.whenReady().then(async () => {
         if(action==='im-state')return {ok:true,value:{routes}};
         if(action==='im-share-options')return {ok:true,value:{users:['alice','bob'],cwd:'D:/demo'}};
         if(action==='im-share-terminal'){
-          if(args.userid==='alice')return {ok:true,value:{cancelled:true}};
+          const approved=await new Promise(resolve=>{
+            window.resolveApproval=resolve;
+            handlers.approval({token:'fixture-approval',kind:'share_claude',message:'共享此 Claude 会话到企业微信',userid:args.userid,cwd:'D:/demo'});
+          });
+          if(!approved)return {ok:true,value:{cancelled:true}};
           routes=[{sessionId:args.sessionId,shareOnly:true}];handlers.im({routes});return {ok:true,value:{number:5}};
         }
+        if(action==='approval-reply'){resolveApproval(args.approved);return {ok:true};}
         if(action==='im-unshare-terminal'){routes=[];handlers.im({routes});return {ok:true,value:{removed:true}};}
         throw Error(action);
       }};
       const fakeXterm=()=>({hasSelection:()=>false,getSelection:()=>'',attachCustomKeyEventHandler(){},modes:{mouseTrackingMode:'none'}});
       window.term={sessions:[{id:'local',xterm:fakeXterm()},{id:'remote',sshProfile:'profile',xterm:fakeXterm()}]};true;
     `);
-    for (const f of ['public/im-workspace.js', 'public/terminal-clipboard.js']) await win.webContents.executeJavaScript(fs.readFileSync(f,'utf8'));
-    const results = await win.webContents.executeJavaScript(`(async()=>{
+    for (const f of ['public/dialog-ui.js', 'public/remote-workspace.js', 'public/im-workspace.js', 'public/terminal-clipboard.js']) {
+      await win.webContents.executeJavaScript(fs.readFileSync(f,'utf8') + '\n;true;');
+    }
+    await evaluate(`(async()=>{
+      document.documentElement.dataset.theme='terminal';
       const local=document.querySelector('#terminal'), ssh=document.querySelector('#ssh');
       fbTerminalClipboard.attach(term.sessions[0].xterm,local); fbTerminalClipboard.attach(term.sessions[1].xterm,ssh);
       const menu=host=>{host.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));return [...document.querySelectorAll('.terminal-context-menu button')];};
-      const pick=label=>menu(local).find(button=>button.textContent===label);
-      const click=async button=>{button.click();await new Promise(resolve=>setTimeout(resolve,25));};
-      const assert=(v,m)=>{if(!v)throw Error(m)};
-      assert(!menu(ssh).some(button=>button.textContent.includes('共享')),'SSH cannot expose manual sharing');
+      window.pick=label=>menu(local).find(button=>button.textContent===label);
+      window.click=async button=>{button.click();await new Promise(resolve=>setTimeout(resolve,25));};
+      window.check=(v,m)=>{if(!v)throw Error(m)};
+      check(!menu(ssh).some(button=>button.textContent.includes('共享')),'SSH cannot expose manual sharing');
       await click(pick('共享此 Claude 会话到企业微信'));
-      assert(document.querySelector('dialog[open]'),'Account picker is visible');
-      const form=document.querySelector('dialog form'), select=form.elements.userid;
-      assert(select.value===''&&select.options.length===3,'Account must be explicitly chosen');
+      check(document.querySelector('dialog[open]'),'Account picker is visible');
+      const form=document.querySelector('dialog form');
+      window.accountSelect=form.elements.userid;
+      check(accountSelect.value===''&&accountSelect.options.length===3,'Account must be explicitly chosen');
       await click(form.querySelector('[type=submit]'));
-      assert(!calls.some(x=>x.action==='im-share-terminal'),'Blank account did not send IPC');
-      select.value='alice';await click(form.querySelector('[type=submit]'));
-      assert(document.querySelector('dialog[open]'),'Native confirmation cancelled without false success');
-      assert(notices.length===0,'No toast on cancel');
-      select.value='bob';await click(form.querySelector('[type=submit]'));
-      assert(!document.querySelector('dialog[open]')&&notices.at(-1).includes('#5'),'Account confirmed and session number displayed');
+      check(!calls.some(x=>x.action==='im-share-terminal'),'Blank account did not send IPC');
+      window.continueAs=async userid=>{accountSelect.value=userid;await click(form.querySelector('[type=submit]'));};
+      await continueAs('alice');
+      const confirm=document.querySelector('.ui-confirm[open]');
+      check(confirm?.querySelector('dl').textContent==='接收账号alice本地目录D:/demo','Verified account and cwd shown as facts');
+      check(confirm.querySelector('[data-approve]').textContent==='确认共享','Explicit confirm label');
+      check(document.activeElement.hasAttribute('data-cancel')&&accountSelect.disabled,'Safe focus and no account change while pending');
+      check(!routes.length,'Opening confirmation has not shared the session');
+    })()`);
+    const previewDir = path.resolve('dist/test-data');
+    fs.mkdirSync(previewDir, { recursive: true });
+    const capture = async (theme, expectedBackground) => {
+      const rect = await evaluate(`(async () => {
+        document.documentElement.dataset.theme=${JSON.stringify(theme)};
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const dialog=document.querySelector('.ui-confirm[open]');
+        check(getComputedStyle(dialog).backgroundColor===${JSON.stringify(expectedBackground)},'Confirmation follows theme');
+        check(dialog.querySelector('.ui-confirm-command').hidden,'No command section');
+        const {x,y,width,height}=dialog.getBoundingClientRect();
+        return {x:Math.floor(x),y:Math.floor(y),width:Math.ceil(width),height:Math.ceil(height)};
+      })()`);
+      const shot = await win.webContents.capturePage(rect);
+      fs.writeFileSync(path.join(previewDir, 'claude-share-confirm-' + theme + '.png'), shot.toPNG());
+    };
+    await capture('terminal', 'rgb(19, 20, 16)');
+    await capture('warm', 'rgb(250, 246, 239)');
+    const results = await evaluate(`(async()=>{
+      document.querySelector('.ui-confirm').dispatchEvent(new Event('cancel',{cancelable:true}));
+      await new Promise(resolve=>setTimeout(resolve,25));
+      check(document.querySelector('dialog[open]')&&!document.querySelector('.ui-confirm'),'Escape returns to the account picker');
+      check(document.activeElement===accountSelect&&!accountSelect.disabled,'Focus restored to account field');
+      check(notices.length===0&&!routes.length,'No share on cancel');
+      await continueAs('bob');
+      await click(document.querySelector('.ui-confirm [data-approve]'));
+      check(!document.querySelector('dialog[open]')&&notices.at(-1).includes('#5'),'Account confirmed and session number displayed');
       await click(pick('解除企业微信共享'));
-      assert(pick('共享此 Claude 会话到企业微信'),'Share can be revoked and offered again');
-      return calls.filter(x=>x.action.startsWith('im-share')||x.action==='im-unshare-terminal');
+      check(pick('共享此 Claude 会话到企业微信'),'Share can be revoked and offered again');
+      return calls.filter(x=>x.action.startsWith('im-share')||['approval-reply','im-unshare-terminal'].includes(x.action));
     })()`);
     assert.deepEqual(results, [
       { action: 'im-share-options', args: { sessionId: 'local' } },
       { action: 'im-share-terminal', args: { sessionId: 'local', userid: 'alice' } },
+      { action: 'approval-reply', args: { token: 'fixture-approval', approved: false } },
       { action: 'im-share-terminal', args: { sessionId: 'local', userid: 'bob' } },
+      { action: 'approval-reply', args: { token: 'fixture-approval', approved: true } },
       { action: 'im-unshare-terminal', args: { sessionId: 'local' } },
     ]);
     console.log('PASS Windows terminal context menu, explicit account choice, cancel confirmation, share and unshare, SSH exclusion');

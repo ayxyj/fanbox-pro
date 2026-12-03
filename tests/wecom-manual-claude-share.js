@@ -13,6 +13,13 @@ const row = (ProcessId, ParentProcessId, Name, CommandLine = '', CreationDate = 
 const terminalId = 't1';
 const selection = (focus = 0) => parseMenu(['选择报告格式？', `${focus === 0 ? '❯' : ' '} 1. Markdown`, `${focus === 1 ? '❯' : ' '} 2. 文本`, 'Enter to select · Esc to cancel']);
 const textMenu = () => parseMenu(['报告标题写什么？', '❯ ', 'Enter to submit · Esc to cancel']);
+const inlineChoice = (focus = 0, draft = '') => parseMenu([
+  '❯ 上一轮的用户消息', '──────────────', '☐ 标题', '报告标题用什么？',
+  ...['预设一', 'Other (预设选项)', draft || 'Type something.', 'Chat about this']
+    .flatMap((label, i) => [...(i === 3 ? ['──────────────'] : []), (i === focus ? '❯ ' : '  ') + (i + 1) + '. ' + label]),
+  ...(focus === 2 ? ['Enter to select · ↑/↓ to navigate · ctrl+g to edit in Notepad · Esc', 'to cancel'] :
+    ['Enter to select · ↑/↓ to navigate · Esc to cancel']),
+]);
 async function until(fn) { for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await delay(20); } assert.fail('Timed out waiting for shared question'); }
 async function checkLiveWindowsProcess() {
   if (process.platform !== 'win32') return;
@@ -55,7 +62,7 @@ async function checkLiveWindowsProcess() {
   assert.equal(await inspect(row(14, 10, 'claude.exe', '', null)), null);
 
   let im, process = { pid: 49, started: 'nonce-1' }, listener, menu = selection(), focus = 0, nonce = 0, next = true;
-  let claudeState = 'unavailable', query = '', onPaste, ignoreTranscript = false;
+  let claudeState = 'unavailable', query = '', onPaste, ignoreTranscript = false, inline = false;
   let prompts = 0, files = 0, released = 0;
   const cards = [], messages = [], writes = [];
   const config = fs.mkdtempSync(path.join(os.tmpdir(), 'fanbox-shared-transcript-'));
@@ -86,7 +93,8 @@ async function checkLiveWindowsProcess() {
     subscribeOutput: fn => { listener = fn; return () => { listener = null; }; },
     input: key => {
       writes.push(key);
-      if (key === '\x1b[B') { menu = selection(++focus); }
+      if (key === '\x1b[B') { menu = inline ? inlineChoice(++focus) : selection(++focus); }
+      else if (inline && menu?.kind === 'input' && key.startsWith('\x1b[200~')) { menu = inlineChoice(focus, '已粘贴的回答'); }
       else if (key === '\r' && menu) { menu = next ? textMenu() : null; next = false; }
       else if (key === '\r' && claudeState === 'draft') { append('user', query); setStatus('running'); claudeState = 'busy'; }
       else if (key.startsWith('\x1b[200~') && !menu) {
@@ -162,23 +170,55 @@ async function checkLiveWindowsProcess() {
     assert.deepEqual(writes.slice(-2), ['\x1b[200~开始第一轮\n包含第二行\x1b[201~', '\r']);
     await send('上一轮未结束时拒绝重复输入');
     assert.equal(writes.length, 6);
+    assert.match(messages.at(-1).text, /正在处理上一轮/);
     const priorCards = cards.length;
-    menu = textMenu(); listener?.('question during remote turn');
+    inline = true;
+    menu = inlineChoice(focus = 0);
+    const earlyNotice = messages.length;
+    await send('问题已在终端出现，企微卡片还在路上');
+    assert(messages.slice(earlyNotice).some(m => /正在等待回答/.test(m.text)));
+    assert.equal(writes.length, 6);
     await until(() => cards.length === priorCards + 1);
+    const choice = [...im.questions.values()][0];
+    assert.equal(choice.q.options[1].label, 'Other (预设选项)');
+    await click(choice, '2');
+    await send('等文字输入卡片期间过早发出的文字');
+    await until(() => [...im.questions.values()][0]?.q.nativeText);
+    assert.deepEqual(writes.slice(6), ['\x1b[B', '\x1b[B']);
+    assert(!messages.some(m => /任务未完成：Claude 仍在处理/.test(m.text)));
+    menu = inlineChoice(focus, '本机草稿');
+    listener?.('local draft redraw');
+    await until(() => !im.questions.size);
+    await send('不覆盖本机题目草稿');
+    assert.match(messages.at(-1).text, /本机草稿.*未提交/);
+    assert.equal(writes.length, 8);
+    menu = inlineChoice(focus);
+    listener?.('local draft cleared');
+    await until(() => [...im.questions.values()][0]?.q.nativeText);
     await send('按原问题补充文字');
-    await until(() => !menu && writes.length === 8);
+    await until(() => !menu && writes.length === 10);
+    assert.deepEqual(writes.slice(-2), ['\x1b[200~按原问题补充文字\x1b[201~', '\r']);
+    inline = false;
     append('user', [{ type: 'tool_result', tool_use_id: 'ask', content: '按原问题补充文字' }]);
     append('assistant', [{ type: 'text', text: '其他会话的回复' }], { sessionId: 'foreign' });
     receive('第一轮最终回复');
     await until(() => messages.some(m => m.text.includes('第一轮最终回复')));
     assert(!messages.some(m => /私有旧回复|其他会话的回复/.test(m.text)));
-    await send('继续第二轮'); assert.equal(writes.length, 10);
+    await send('继续第二轮'); assert.equal(writes.length, 12);
+    inline = true;
+    menu = inlineChoice(focus = 0);
+    listener?.('fixed choice redraw');
+    await until(() => [...im.questions.values()][0]?.q.options.some(option => option.label === 'Other (预设选项)'));
+    await send('2');
+    await until(() => !menu && writes.length === 14);
+    assert.deepEqual(writes.slice(-2), ['\x1b[B', '\r'], 'Preset Other submits as a fixed choice');
+    inline = false;
     receive('第二轮最终回复');
     await until(() => messages.some(m => m.text.includes('第二轮最终回复')));
     await send('/retry'); assert.equal(messages.filter(m => m.text.includes('第二轮最终回复')).length, 2);
     onPaste = () => cli.userInput(terminalId, 'local edit');
     await send('粘贴后本机接管');
-    assert.equal(writes.length, 11);
+    assert.equal(writes.length, 15);
     assert.match(messages.at(-1).text, /未发送回车/);
     onPaste = null; claudeState = 'empty';
     ignoreTranscript = true;

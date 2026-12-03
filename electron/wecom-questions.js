@@ -36,7 +36,7 @@ module.exports = {
           ? '请直接回复文字内容（支持换行，最多 4000 字符）。'
           : q.multiSelect
             ? '点击选项可勾选/取消，最后点击“提交选择”；也可直接回复完整的选择编号，如：1 3 或 1,3（会立即提交，以本次编号替换卡片勾选）。至少选择一项。'
-            : q.fixedOptions ? '点击选项或直接回复编号，如：1。选择“其他/自定义”后可继续填写文字。' : '点击选项、回复编号，或直接回复自定义内容。';
+            : q.fixedOptions ? '点击选项或回复编号。需要填文字时，请选择终端自带的输入项（如 Type something.），等收到文字输入提示再回复。' : '点击选项、回复编号，或直接回复自定义内容。';
         await this.say(route, `${q.title || 'Claude 提问'} · ${mode}\n会话 #${route.number} · ${route.project}\n\n${q.question}\n\n${details}\n\n${guide}\n${q.nativeMenu ? '回复“取消”可退出当前问题。终端与企业微信同步，本机操作后旧问题可能失效。' : ''}${q.searchable ? '\n回复“搜索 关键词”筛选历史会话。' : ''}\n多个问题并存时请指定回答：/回答 ${token} 您的答案\n4 分钟内有效。`);
         entry.delivered = true;
         if (settled || signal.aborted || !this.valid(route)) return abort();

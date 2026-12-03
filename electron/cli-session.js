@@ -156,22 +156,36 @@ class CLISessions {
     });
   }
   async runManual(id, s, prompt) {
-    if (s.manualTurn) throw Error('Claude 仍在处理上一条消息，请等待回复或发送 /状态');
     const { actual, live, validate } = s.manual;
     const revision = s.native.revision;
     const current = () => live() && s.native.revision === revision;
     const t = this.target(id);
+    const questionNotice = screen => {
+      if (s.native.current?.processing) return '终端正在处理刚才的问题操作。本条文字未提交，请等新的问题或文字输入提示。';
+      if (screen?.menu?.draft) return '终端问题已有本机草稿。本条文字未提交，请先在本机处理草稿。';
+      if (screen?.menu || s.native.current) {
+        s.native.refresh();
+        return '终端正在等待回答。本条文字未提交，请按当前问题提示回复；未收到提示可发送 /retry。';
+      }
+    };
+    const busyNotice = 'Claude 正在处理上一轮。本条消息未提交，请等待回复或发送 /状态。';
+    if (s.manualTurn || s.native.current) {
+      const screen = s.native.current ? null : await t.readQuestion(s.native.customContext).catch(() => null);
+      const notice = questionNotice(screen);
+      if (notice) return { text: notice };
+      if (s.manualTurn) return { text: screen?.claudeState === 'empty'
+        ? '终端已回到输入框，正在核对上一轮的结果。本条消息未提交，请等结果提示后再发。'
+        : busyNotice };
+    }
     if (!await validate() || !current()) throw Error('Claude 会话已变化，消息未发送');
     const transcript = await this.sharedTranscript(actual, prompt);
     const screen = await t.readQuestion(s.native.customContext);
     if (!current()) throw Error('终端已在本机操作，消息未发送');
-    if (screen.menu || s.native.current?.processing) {
-      s.native.refresh();
-      throw Error('终端正在等待回答，请处理当前问题或发送 /retry');
-    }
-    if (screen.claudeState !== 'empty' || this.target(id).pendingInput || (transcript?.status && transcript.status !== 'idle')) {
-      throw Error('Claude 尚未等待新消息或输入框中已有草稿，请在本机检查后重试');
-    }
+    const notice = questionNotice(screen);
+    if (notice) return { text: notice };
+    if (screen.claudeState === 'busy' || (transcript?.status && transcript.status !== 'idle')) return { text: busyNotice };
+    if (screen.claudeState === 'draft' || this.target(id).pendingInput) return { text: '本机 Claude 输入框中已有草稿。本条消息未提交，请在终端处理后重发。' };
+    if (screen.claudeState !== 'empty') return { text: '未确认 Claude 已回到可输入状态。本条消息未提交，请查看原终端；当前有待答问题时可发送 /retry。' };
     s.native.invalidate();
     t.input('\x1b[200~' + prompt + '\x1b[201~');
     try {

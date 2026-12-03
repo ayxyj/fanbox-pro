@@ -31,10 +31,9 @@ function installRemoteWorkspace({ app, ipcMain, dialog, safeStorage, getWindow, 
     }
     const win = getWindow(); if (win && !win.isDestroyed()) win.webContents.send(channel, data);
   };
-  const confirm = async (message, detail) => (await dialog.showMessageBox(getWindow(), { type: 'warning', message, detail, buttons: ['取消', '确认'], defaultId: 0, cancelId: 0 })).response === 1;
   const challenges = new Map();
   const approvals = new Map();
-  const confirmAI = (message, detail, { signal, ...context } = {}) => new Promise(resolve => {
+  const requestApproval = (message, { signal, ...context } = {}) => new Promise(resolve => {
     const win = getWindow();
     if (!win || win.isDestroyed() || signal?.aborted) return resolve(false);
     const token = crypto.randomUUID(), contents = win.webContents;
@@ -90,7 +89,13 @@ function installRemoteWorkspace({ app, ipcMain, dialog, safeStorage, getWindow, 
     return true;
   }
   const policies = new Map();
-  const ssh = new SSHService({ store, confirm, emit, ask, outputFlowControl: true,
+  const ssh = new SSHService({ store, emit, ask, outputFlowControl: true,
+    confirm: async (message, detail) => {
+      const result = await dialog.showMessageBox(getWindow(), {
+        type: 'warning', message, detail, buttons: ['取消', '确认'], defaultId: 0, cancelId: 0,
+      });
+      return result.response === 1;
+    },
     chooseUpload: async () => { const result = await dialog.showOpenDialog(getWindow(), { title: 'ZMODEM：选择上传到 SSH 的文件', properties: ['openFile', 'multiSelections'] }); return result.canceled ? [] : result.filePaths; },
     chooseDownload: async name => { const result = await dialog.showSaveDialog(getWindow(), { title: 'ZMODEM：保存 SSH 下载文件', defaultPath: name }); return result.canceled ? null : result.filePath; }
   });
@@ -140,7 +145,7 @@ function installRemoteWorkspace({ app, ipcMain, dialog, safeStorage, getWindow, 
     if (!route || !im.valid(route) || !im.client || !im.config().enabled || !im.config().users.includes(route.userid)) throw Error('企业微信连接或会话不可用');
     if (metadata?.progress) await im.cliProgress(route, text, metadata.taskId); else await im.say(route, text);
   } });
-  const ai = new ShellAI({ store, ssh, target, confirm: confirmAI, emit, auditFile: path.join(directory, 'shell-ai-audit.jsonl') });
+  const ai = new ShellAI({ store, ssh, target, confirm: (message, _detail, context) => requestApproval(message, context), emit, auditFile: path.join(directory, 'shell-ai-audit.jsonl') });
   const historyTarget = id => {
     const t = target(id), e = t.environment;
     const profile = t.profileId ? store.data.profiles.find(p => p.id === t.profileId) : null;
@@ -312,7 +317,7 @@ function installRemoteWorkspace({ app, ipcMain, dialog, safeStorage, getWindow, 
     checkManualShare(sessionId); im.shareOptions(sessionId, userid);
     const expected = await cli.manualTarget(sessionId);
     const generation = im.generation;
-    if (!await confirm('共享此 Claude 会话到企业微信', '接收账号：' + userid + '\n本地目录：' + expected.cwd + '\n\n此账号可在企微私聊向该 Claude 发送消息、接收可读取的本轮回复并处理终端问题。Claude 继续使用当前上下文和权限设置。')) return { cancelled: true };
+    if (!await requestApproval('共享此 Claude 会话到企业微信', { kind: 'share_claude', userid, cwd: expected.cwd })) return { cancelled: true };
     if (im.generation !== generation) throw Error('企业微信配置已变化，请重新确认');
     checkManualShare(sessionId);
     return im.shareTerminal({ sessionId, userid, cwd: expected.cwd }, (authorized, ended) => cli.attachManual(sessionId, expected, { authorized: () => authorized() && !historySessions.has(sessionId), ended }));
